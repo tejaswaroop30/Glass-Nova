@@ -173,10 +173,16 @@ jobs:
               Record-Stage "9. Launch upgraded GlassNova.exe" "PASS" "PID $($launched.Id) stayed running cleanly for 5s (offscreen)"
             } finally {
               if ($launched -and -not $launched.HasExited) {
-                Stop-Process -Id $launched.Id -Force -ErrorAction SilentlyContinue
+                & taskkill /F /T /PID $launched.Id 2>$null | Out-Null
                 $launched.WaitForExit(5000) | Out-Null
               }
-              Get-Process -Name "GlassNova" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+              $deadline = (Get-Date).AddSeconds(5)
+              do {
+                $procs = @(Get-Process -Name "GlassNova" -ErrorAction SilentlyContinue)
+                if ($procs.Count -eq 0) { break }
+                $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Milliseconds 250
+              } while ((Get-Date) -lt $deadline)
             }
             $stillRunning = @(Get-Process -Name "GlassNova" -ErrorAction SilentlyContinue).Count
             if ($stillRunning -ne 0) {
