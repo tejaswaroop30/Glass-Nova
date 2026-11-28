@@ -90,7 +90,7 @@ jobs:
             $log1 = Join-Path $workDir "install-from.log"
             $p1 = Start-Process -FilePath $fromExe -ArgumentList @(
               "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
-              "/CURRENTUSER", "/DIR=$installDir", "/CLOSEAPPLICATIONS", "/LOG=$log1"
+              "/CURRENTUSER", "/DIR=`"$installDir`"", "/CLOSEAPPLICATIONS", "/LOG=`"$log1`""
             ) -Wait -PassThru
             if ($p1.ExitCode -ne 0) {
               throw "Baseline installer exited with code $($p1.ExitCode)"
@@ -101,9 +101,9 @@ jobs:
             $infoBefore = Get-InstalledAppInfo
             $appExe = Join-Path $installDir "GlassNova.exe"
             if ($null -eq $infoBefore -or $infoBefore.DisplayVersion -ne $env:FROM_VERSION -or -not (Test-Path $appExe)) {
-              throw "Baseline verification failed: DisplayVersion=$($infoBefore.DisplayVersion), ExeExists=$(Test-Path $appExe)"
+              throw "Baseline verification failed: DisplayVersion=$($infoBefore.DisplayVersion), InstallLocation=$($infoBefore.InstallLocation), ExeExists=$(Test-Path $appExe)"
             }
-            Record-Stage "3. Verify v$($env:FROM_VERSION) installed" "PASS" "Registry DisplayVersion=$($infoBefore.DisplayVersion), GlassNova.exe present"
+            Record-Stage "3. Verify v$($env:FROM_VERSION) installed" "PASS" "Registry DisplayVersion=$($infoBefore.DisplayVersion), InstallLocation=$($infoBefore.InstallLocation), GlassNova.exe present"
 
             # Stage 4: Seed harmless dummy user data in %APPDATA%\PC_Complete_Assistant
             $wfDir = Join-Path $userDataDir "workflows"
@@ -135,7 +135,7 @@ jobs:
             $log2 = Join-Path $workDir "install-upgrade.log"
             $p2 = Start-Process -FilePath $toExe -ArgumentList @(
               "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
-              "/CURRENTUSER", "/DIR=$installDir", "/CLOSEAPPLICATIONS", "/LOG=$log2"
+              "/CURRENTUSER", "/DIR=`"$installDir`"", "/CLOSEAPPLICATIONS", "/LOG=`"$log2`""
             ) -Wait -PassThru
             if ($p2.ExitCode -ne 0) {
               throw "Upgrade installer exited with code $($p2.ExitCode)"
@@ -145,9 +145,9 @@ jobs:
             # Stage 7: Verify installed version is now target version
             $infoAfter = Get-InstalledAppInfo
             if ($null -eq $infoAfter -or $infoAfter.DisplayVersion -ne $env:TO_VERSION -or -not (Test-Path $appExe)) {
-              throw "Upgrade version verification failed: DisplayVersion=$($infoAfter.DisplayVersion), ExeExists=$(Test-Path $appExe)"
+              throw "Upgrade version verification failed: DisplayVersion=$($infoAfter.DisplayVersion), InstallLocation=$($infoAfter.InstallLocation), ExeExists=$(Test-Path $appExe)"
             }
-            Record-Stage "7. Verify v$($env:TO_VERSION) installed" "PASS" "Registry DisplayVersion=$($infoAfter.DisplayVersion), GlassNova.exe present"
+            Record-Stage "7. Verify v$($env:TO_VERSION) installed" "PASS" "Registry DisplayVersion=$($infoAfter.DisplayVersion), InstallLocation=$($infoAfter.InstallLocation), GlassNova.exe present"
 
             # Stage 8: Verify all dummy user data survived untouched
             foreach ($path in $beforeHashes.Keys) {
