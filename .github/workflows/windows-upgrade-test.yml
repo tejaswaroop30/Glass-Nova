@@ -1,0 +1,200 @@
+name: Glass Nova Windows Upgrade Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_version:
+        description: "Baseline Glass Nova version to install first"
+        required: true
+        default: "1.1.0-beta"
+      from_sha256:
+        description: "Expected SHA-256 of baseline installer"
+        required: true
+        default: "CD9EBD5409CF1AFB7922DAC6C05AFFB7C383FDF49B3C88F09C00E8CA70D8D4D3"
+      to_version:
+        description: "Target Glass Nova version to upgrade to"
+        required: true
+        default: "1.1.1-beta"
+      to_sha256:
+        description: "Expected SHA-256 of target installer"
+        required: true
+        default: "7EA665ECDA815F193E1DBF35E3089D823016745450FE7952898895E17DFACA74"
+
+permissions:
+  contents: read
+
+jobs:
+  in-place-upgrade-test:
+    name: In-Place Upgrade Test (Windows Runner)
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    env:
+      FROM_VERSION: ${{ inputs.from_version }}
+      FROM_SHA256: ${{ inputs.from_sha256 }}
+      TO_VERSION: ${{ inputs.to_version }}
+      TO_SHA256: ${{ inputs.to_sha256 }}
+      REPO_OWNER: tejaswaroop30
+      REPO_NAME: Glass-Nova
+      APP_GUID: "{7B4E6C18-9F3D-4A82-B1E5-2C8D94F1A0E3}_is1"
+
+    steps:
+      - name: Run isolated in-place upgrade verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $results = [System.Collections.Generic.List[object]]::new()
+          function Record-Stage {
+            param([string]$Stage, [string]$Status, [string]$Details)
+            $results.Add([pscustomobject]@{ Stage = $Stage; Status = $Status; Details = $Details })
+            Write-Host "[$Status] $Stage - $Details"
+          }
+
+          function Get-InstalledAppInfo {
+            $regPaths = @(
+              "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$env:APP_GUID",
+              "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$env:APP_GUID"
+            )
+            foreach ($rp in $regPaths) {
+              if (Test-Path $rp) {
+                return Get-ItemProperty $rp
+              }
+            }
+            return $null
+          }
+
+          $workDir = Join-Path $env:RUNNER_TEMP "glass-nova-upgrade-test"
+          $installDir = Join-Path $env:LOCALAPPDATA "Programs\Glass Nova"
+          $userDataDir = Join-Path $env:APPDATA "PC_Complete_Assistant"
+          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+
+          $fromName = "GlassNova-Setup-$($env:FROM_VERSION).exe"
+          $toName   = "GlassNova-Setup-$($env:TO_VERSION).exe"
+          $fromUrl  = "https://github.com/$($env:REPO_OWNER)/$($env:REPO_NAME)/releases/download/v$($env:FROM_VERSION)/$fromName"
+          $toUrl    = "https://github.com/$($env:REPO_OWNER)/$($env:REPO_NAME)/releases/download/v$($env:TO_VERSION)/$toName"
+          $fromExe  = Join-Path $workDir $fromName
+          $toExe    = Join-Path $workDir $toName
+
+          try {
+            # Stage 1: Download and verify baseline installer
+            Write-Host "Downloading baseline installer: $fromUrl"
+            Invoke-WebRequest -Uri $fromUrl -OutFile $fromExe -UseBasicParsing
+            $fromHash = (Get-FileHash $fromExe -Algorithm SHA256).Hash.ToUpperInvariant()
+            if ($fromHash -ne $env:FROM_SHA256.ToUpperInvariant()) {
+              throw "Baseline SHA-256 mismatch: expected $($env:FROM_SHA256), got $fromHash"
+            }
+            Record-Stage "1. Download & verify v$($env:FROM_VERSION) installer" "PASS" "SHA-256 verified ($($fromHash.Substring(0,12))...)"
+
+            # Stage 2: Install baseline silently on isolated runner
+            $log1 = Join-Path $workDir "install-from.log"
+            $p1 = Start-Process -FilePath $fromExe -ArgumentList @(
+              "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+              "/CURRENTUSER", "/DIR=$installDir", "/CLOSEAPPLICATIONS", "/LOG=$log1"
+            ) -Wait -PassThru
+            if ($p1.ExitCode -ne 0) {
+              throw "Baseline installer exited with code $($p1.ExitCode)"
+            }
+            Record-Stage "2. Silent install v$($env:FROM_VERSION)" "PASS" "Exit code 0 into $installDir"
+
+            # Stage 3: Verify baseline version is installed
+            $infoBefore = Get-InstalledAppInfo
+            $appExe = Join-Path $installDir "GlassNova.exe"
+            if ($null -eq $infoBefore -or $infoBefore.DisplayVersion -ne $env:FROM_VERSION -or -not (Test-Path $appExe)) {
+              throw "Baseline verification failed: DisplayVersion=$($infoBefore.DisplayVersion), ExeExists=$(Test-Path $appExe)"
+            }
+            Record-Stage "3. Verify v$($env:FROM_VERSION) installed" "PASS" "Registry DisplayVersion=$($infoBefore.DisplayVersion), GlassNova.exe present"
+
+            # Stage 4: Seed harmless dummy user data in %APPDATA%\PC_Complete_Assistant
+            $wfDir = Join-Path $userDataDir "workflows"
+            New-Item -ItemType Directory -Force -Path $wfDir | Out-Null
+
+            $dummyFiles = @{
+              (Join-Path $userDataDir ".env") = "NOVA_CI_DUMMY_KEY=harmless-placeholder-value`n"
+              (Join-Path $userDataDir "settings.json") = '{"theme":"glass","ci_dummy":true,"preserve_check":"ok"}'
+              (Join-Path $wfDir "dummy_workflow.json") = '{"workflow_id":"ci-dummy-1","name":"CI Dummy Workflow","steps":[]}'
+              (Join-Path $userDataDir "user_notes.txt") = "Glass Nova in-place upgrade preservation canary"
+            }
+            $beforeHashes = @{}
+            foreach ($path in $dummyFiles.Keys) {
+              Set-Content -Path $path -Value $dummyFiles[$path] -Encoding UTF8 -NoNewline
+              $beforeHashes[$path] = (Get-FileHash $path -Algorithm SHA256).Hash
+            }
+            Record-Stage "4. Create dummy user data" "PASS" "Seeded $($dummyFiles.Count) harmless files in $userDataDir"
+
+            # Stage 5: Download and verify target upgrade installer
+            Write-Host "Downloading target installer: $toUrl"
+            Invoke-WebRequest -Uri $toUrl -OutFile $toExe -UseBasicParsing
+            $toHash = (Get-FileHash $toExe -Algorithm SHA256).Hash.ToUpperInvariant()
+            if ($toHash -ne $env:TO_SHA256.ToUpperInvariant()) {
+              throw "Target SHA-256 mismatch: expected $($env:TO_SHA256), got $toHash"
+            }
+            Record-Stage "5. Download & verify v$($env:TO_VERSION) installer" "PASS" "SHA-256 verified ($($toHash.Substring(0,12))...)"
+
+            # Stage 6: Run target installer as in-place upgrade over existing install
+            $log2 = Join-Path $workDir "install-upgrade.log"
+            $p2 = Start-Process -FilePath $toExe -ArgumentList @(
+              "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+              "/CURRENTUSER", "/DIR=$installDir", "/CLOSEAPPLICATIONS", "/LOG=$log2"
+            ) -Wait -PassThru
+            if ($p2.ExitCode -ne 0) {
+              throw "Upgrade installer exited with code $($p2.ExitCode)"
+            }
+            Record-Stage "6. In-place upgrade to v$($env:TO_VERSION)" "PASS" "Exit code 0 over $installDir"
+
+            # Stage 7: Verify installed version is now target version
+            $infoAfter = Get-InstalledAppInfo
+            if ($null -eq $infoAfter -or $infoAfter.DisplayVersion -ne $env:TO_VERSION -or -not (Test-Path $appExe)) {
+              throw "Upgrade version verification failed: DisplayVersion=$($infoAfter.DisplayVersion), ExeExists=$(Test-Path $appExe)"
+            }
+            Record-Stage "7. Verify v$($env:TO_VERSION) installed" "PASS" "Registry DisplayVersion=$($infoAfter.DisplayVersion), GlassNova.exe present"
+
+            # Stage 8: Verify all dummy user data survived untouched
+            foreach ($path in $beforeHashes.Keys) {
+              if (-not (Test-Path $path)) {
+                throw "User data file missing after upgrade: $path"
+              }
+              $afterHash = (Get-FileHash $path -Algorithm SHA256).Hash
+              if ($afterHash -ne $beforeHashes[$path]) {
+                throw "User data file modified during upgrade: $path"
+              }
+            }
+            Record-Stage "8. Verify user data preserved" "PASS" "All $($beforeHashes.Count) files in $userDataDir matched original SHA-256"
+
+            # Stage 9: Launch upgraded GlassNova.exe and stop cleanly (do not leave running)
+            $env:QT_QPA_PLATFORM = "offscreen"
+            $launched = Start-Process -FilePath $appExe -WorkingDirectory $installDir -PassThru
+            try {
+              Start-Sleep -Seconds 5
+              $launched.Refresh()
+              if ($launched.HasExited) {
+                throw "GlassNova.exe exited prematurely with code $($launched.ExitCode)"
+              }
+              Record-Stage "9. Launch upgraded GlassNova.exe" "PASS" "PID $($launched.Id) stayed running cleanly for 5s (offscreen)"
+            } finally {
+              if ($launched -and -not $launched.HasExited) {
+                Stop-Process -Id $launched.Id -Force -ErrorAction SilentlyContinue
+                $launched.WaitForExit(5000) | Out-Null
+              }
+              Get-Process -Name "GlassNova" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            }
+            $stillRunning = @(Get-Process -Name "GlassNova" -ErrorAction SilentlyContinue).Count
+            if ($stillRunning -ne 0) {
+              throw "GlassNova process was left running after cleanup ($stillRunning processes)"
+            }
+            Record-Stage "10. Clean process shutdown" "PASS" "0 GlassNova processes remaining"
+          }
+          catch {
+            Record-Stage "Upgrade test failure" "FAIL" $_.Exception.Message
+            throw
+          }
+          finally {
+            # Write readable Markdown summary to GitHub Step Summary
+            if ($env:GITHUB_STEP_SUMMARY) {
+              $md = @("### Glass Nova Windows In-Place Upgrade Test (`v$($env:FROM_VERSION)` -> `v$($env:TO_VERSION)`)", "", "| Stage | Status | Details |", "|---|---|---|")
+              foreach ($r in $results) {
+                $md += "| $($r.Stage) | **$($r.Status)** | $($r.Details) |"
+              }
+              $md -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding UTF8 -Append
+            }
+          }
