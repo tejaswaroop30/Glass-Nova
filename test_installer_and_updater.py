@@ -455,7 +455,7 @@ class OneClickUpdaterSecurityAndDownloadTests(unittest.TestCase):
             def __exit__(self, *a): return False
 
         with tempfile.TemporaryDirectory() as tmp:
-            temp_dir = Path(tmp) / "updates"
+            temp_dir = Path(tmp).resolve() / "updates"
             temp_dir.mkdir()
             stale = temp_dir / "old.part"
             stale.write_bytes(b"stale")
@@ -491,7 +491,7 @@ class OneClickUpdaterSecurityAndDownloadTests(unittest.TestCase):
             def __exit__(self, *a): return False
 
         with tempfile.TemporaryDirectory() as tmp:
-            temp_dir = Path(tmp) / "updates"
+            temp_dir = Path(tmp).resolve() / "updates"
             temp_dir.mkdir()
 
             # 1. Missing official SHA-256 -> fail closed (unverified)
@@ -587,7 +587,7 @@ class OneClickUpdaterSecurityAndDownloadTests(unittest.TestCase):
             self.assertIsNone(detect_installed_app_dir())
 
         with tempfile.TemporaryDirectory() as tmp:
-            temp_dir = Path(tmp) / "updates"
+            temp_dir = Path(tmp).resolve() / "updates"
             temp_dir.mkdir()
             install_dir = Path(tmp) / "InstalledGlassNova"
             install_dir.mkdir()
@@ -921,7 +921,7 @@ class ReviewHardeningTests(unittest.TestCase):
             def __exit__(self, *a): return False
 
         with tempfile.TemporaryDirectory() as tmp:
-            temp_dir = Path(tmp) / "updates"
+            temp_dir = Path(tmp).resolve() / "updates"
             temp_dir.mkdir()
             with patch("nova_updater.get_update_temp_dir", return_value=temp_dir), \
                  patch("nova_updater.build_opener") as mock_opener:
@@ -938,7 +938,7 @@ class ReviewHardeningTests(unittest.TestCase):
             def __exit__(self, *a): return False
 
         with tempfile.TemporaryDirectory() as tmp:
-            temp_dir = Path(tmp) / "updates"
+            temp_dir = Path(tmp).resolve() / "updates"
             temp_dir.mkdir()
             with patch("nova_updater.get_update_temp_dir", return_value=temp_dir), \
                  patch("nova_updater._MAX_INSTALLER_BYTES", 1024), \
@@ -951,7 +951,7 @@ class ReviewHardeningTests(unittest.TestCase):
 
     def test_symlink_and_path_confinement_rejected_before_hashing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            temp_dir = Path(tmp) / "updates"
+            temp_dir = Path(tmp).resolve() / "updates"
             temp_dir.mkdir()
             outside = Path(tmp) / "outside.exe"
             outside.write_bytes(b"MZ_OUTSIDE")
