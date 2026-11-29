@@ -27,7 +27,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 import webbrowser
 
 
-APP_VERSION = "1.1.1-beta"
+APP_VERSION = "1.1.0-beta"
 GITHUB_OWNER = "tejaswaroop30"
 GITHUB_REPO = "Glass-Nova"
 OFFICIAL_REPO_PREFIX = f"/{GITHUB_OWNER.lower()}/{GITHUB_REPO.lower()}/"
