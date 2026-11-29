@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — Glass Nova</title>
+  <meta name="description" content="Privacy Policy for Glass Nova, an open-source Windows AI desktop assistant. Learn how local storage, voice, permissions, optional Gemini API, Ollama, and updates work.">
+  <meta name="robots" content="index, follow">
+  <meta name="theme-color" content="#040509">
+  <link rel="canonical" href="https://tejaswaroop30.github.io/Glass-Nova/privacy.html">
+  <link rel="icon" type="image/png" href="assets/companion-robot.png">
+
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://tejaswaroop30.github.io/Glass-Nova/privacy.html">
+  <meta property="og:title" content="Privacy Policy — Glass Nova">
+  <meta property="og:description" content="Transparent, local-first Privacy Policy for the Glass Nova open-source Windows AI desktop assistant.">
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; color-scheme: dark; }
+    body {
+      margin: 0;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      background: radial-gradient(circle at 18% 8%, rgba(56, 232, 255, 0.08), transparent 36%),
+                  radial-gradient(circle at 82% 14%, rgba(124, 107, 255, 0.08), transparent 34%),
+                  #040509;
+      color: #f4f7fd;
+      line-height: 1.68;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: #5efaff; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+      font-size: 0.9em;
+      background: rgba(56, 232, 255, 0.09);
+      border: 1px solid rgba(56, 232, 255, 0.18);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: #c9f6ff;
+    }
+    :focus-visible { outline: 2px solid #38e8ff; outline-offset: 3px; border-radius: 8px; }
+    .skip-link {
+      position: absolute; left: 16px; top: -64px; z-index: 200;
+      padding: 10px 16px; border-radius: 999px; background: #38e8ff;
+      color: #040914; font-weight: 700; font-size: 0.88rem;
+    }
+    .skip-link:focus { top: 16px; }
+    .wrap { width: min(880px, calc(100% - 32px)); margin: 0 auto; }
+    header.top-bar {
+      position: sticky; top: 0; z-index: 50;
+      backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      background: rgba(4, 7, 14, 0.82);
+      border-bottom: 1px solid rgba(148, 196, 235, 0.14);
+    }
+    .top-bar-inner {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 14px 0;
+    }
+    .brand {
+      display: inline-flex; align-items: center; gap: 10px;
+      color: #f4f7fd; font-weight: 700; font-size: 1rem; letter-spacing: 0.02em;
+    }
+    .brand img { width: 28px; height: 28px; border-radius: 8px; }
+    .top-nav { display: flex; gap: 18px; font-size: 0.92rem; }
+    .top-nav a { color: #b7c8de; }
+    .top-nav a:hover { color: #f4f7fd; text-decoration: none; }
+
+    main { padding: 48px 0 72px; }
+    .hero-card {
+      padding: 32px 32px 26px;
+      border-radius: 22px;
+      background: rgba(11, 18, 32, 0.78);
+      border: 1px solid rgba(130, 196, 240, 0.18);
+      margin-bottom: 24px;
+    }
+    .kicker {
+      display: inline-block;
+      font-size: 0.78rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+      color: #5efaff; margin-bottom: 10px;
+    }
+    h1 { margin: 0 0 12px; font-size: clamp(1.8rem, 3.6vw, 2.5rem); line-height: 1.18; }
+    .meta { color: #9db4cc; font-size: 0.92rem; margin: 0 0 16px; }
+    .summary-box {
+      padding: 16px 18px; border-radius: 14px;
+      background: rgba(56, 232, 255, 0.07);
+      border: 1px solid rgba(56, 232, 255, 0.24);
+      color: #dff7ff; font-size: 0.96rem;
+    }
+    section.policy-card {
+      padding: 26px 28px;
+      border-radius: 18px;
+      background: rgba(10, 16, 28, 0.72);
+      border: 1px solid rgba(130, 196, 240, 0.13);
+      margin-bottom: 18px;
+    }
+    h2 {
+      margin: 0 0 12px; font-size: 1.25rem; color: #eaf6ff;
+      letter-spacing: -0.01em;
+    }
+    p { margin: 0 0 12px; color: #cad8e8; }
+    p:last-child { margin-bottom: 0; }
+    ul { margin: 8px 0 0; padding-left: 20px; color: #cad8e8; }
+    li { margin-bottom: 8px; }
+    li:last-child { margin-bottom: 0; }
+    strong { color: #f4f7fd; }
+
+    footer.policy-footer {
+      border-top: 1px solid rgba(148, 196, 235, 0.14);
+      padding: 26px 0 38px;
+      color: #9db4cc;
+      font-size: 0.9rem;
+    }
+    .footer-row {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .footer-links a { color: #b7c8de; }
+    .footer-links a:hover { color: #5efaff; }
+
+    @media (max-width: 640px) {
+      .hero-card, section.policy-card { padding: 20px; }
+      main { padding: 28px 0 52px; }
+      .top-bar-inner { flex-wrap: wrap; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="top-bar">
+    <div class="wrap top-bar-inner">
+      <a class="brand" href="https://tejaswaroop30.github.io/Glass-Nova/">
+        <img src="assets/companion-robot.png" alt="Glass Nova icon">
+        <span>Glass Nova</span>
+      </a>
+      <nav class="top-nav" aria-label="Privacy policy navigation">
+        <a href="https://tejaswaroop30.github.io/Glass-Nova/">Home</a>
+        <a href="https://github.com/tejaswaroop30/Glass-Nova" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/tejaswaroop30/Glass-Nova/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="wrap">
+    <div class="hero-card">
+      <span class="kicker">Open-Source Privacy Policy</span>
+      <h1>Glass Nova Privacy Policy</h1>
+      <p class="meta">
+        <strong>Last Updated:</strong> November 29, 2026 &nbsp;&middot;&nbsp;
+        <strong>Project:</strong> Glass Nova (Individual-maintained open-source Windows desktop application) &nbsp;&middot;&nbsp;
+        <strong>Source Code:</strong> <a href="https://github.com/tejaswaroop30/Glass-Nova" target="_blank" rel="noopener noreferrer">github.com/tejaswaroop30/Glass-Nova</a>
+      </p>
+      <div class="summary-box">
+        <strong>Plain-English Summary:</strong> Glass Nova is a local-first Windows desktop assistant. It has <strong>no user accounts, no developer servers, no analytics, no telemetry, and no advertising</strong>. Your settings and saved data stay on your own PC. Data only leaves your PC if you explicitly configure and use an online feature (such as your own Google Gemini API key, clicking Check for Updates on GitHub, or opening a web search in your browser).
+      </div>
+    </div>
+
+    <section class="policy-card">
+      <h2>1. What We Do Not Collect</h2>
+      <p>The Glass Nova maintainer does not operate any backend servers or collect user data. Specifically, Glass Nova does <strong>not</strong>:</p>
+      <ul>
+        <li>Require account registration, login, or personal profile information.</li>
+        <li>Collect usage analytics, crash telemetry, advertising identifiers, or behavioral tracking.</li>
+        <li>Sell, rent, or share your personal data with third parties.</li>
+        <li>Upload your local files, voice recordings, webcam frames, or screen captures to any developer-controlled server.</li>
+      </ul>
+    </section>
+
+    <section class="policy-card">
+      <h2>2. Voice Input, Wake Word &amp; Audio</h2>
+      <ul>
+        <li><strong>Offline Voice &amp; Wake Word:</strong> When running in Offline Mode or using wake-word detection, microphone audio is captured via <code>sounddevice</code> and processed locally on your PC using offline <strong>Vosk</strong> speech recognition models. Spoken replies use local <strong>Windows SAPI</strong> text-to-speech. Audio stays on your device.</li>
+        <li><strong>Independent Audio Controls:</strong> You can independently toggle microphone listening, spoken replies, wake word, and <strong>Text-Only Mode</strong> at any time inside Glass Nova.</li>
+        <li><strong>Optional Online Voice (Google Gemini Live):</strong> Only if you provide your own <code>GEMINI_API_KEY</code> and use Online or Hybrid mode does Glass Nova stream your microphone audio and prompts directly from your PC to Google's Gemini Live / Gemini API so it can respond.</li>
+      </ul>
+    </section>
+
+    <section class="policy-card">
+      <h2>3. AI Services: Optional Google Gemini API &amp; Local Ollama</h2>
+      <ul>
+        <li><strong>Google Gemini API (Optional, User-Supplied Key):</strong> Glass Nova does not include a shared developer API key. If you add your own <code>GEMINI_API_KEY</code> and use Online or Hybrid mode, your text prompts, voice audio, and any screen captures, documents, or media you explicitly authorize are sent directly from your PC to Google's Gemini API (<code>generativelanguage.googleapis.com</code>). That processing is governed by <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google's Privacy Policy</a> and the <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API Terms of Service</a>.</li>
+        <li><strong>Local AI via Ollama (Optional):</strong> If you enable Offline AI or Hybrid fallback with Ollama, prompts and optional local vision analysis are sent only to your own local Ollama instance at <code>http://localhost:11434</code> on your PC.</li>
+      </ul>
+    </section>
+
+    <section class="policy-card">
+      <h2>4. Screen Viewing, Desktop Automation &amp; Camera (Permissions)</h2>
+      <p>Glass Nova includes a <strong>fail-closed, 9-category permission system</strong> covering Screen View, Continuous Observation, Document &amp; PDF Access, Video &amp; Audio Inspection, Mouse &amp; Keyboard Control, File Modification, File Deletion, App Installation, and Form/Purchase Actions.</p>
+      <ul>
+        <li><strong>Explicit Approval Required:</strong> Glass Nova does not capture your screen, inspect documents/media, modify files, or control your mouse/keyboard unless you explicitly approve the relevant permission (<em>Allow Once</em> or <em>Allow for Session</em>). High-risk actions (file deletion, purchases/forms, continuous screen observation) always prompt before running. You can revoke all session permissions with one click at any time.</li>
+        <li><strong>Optional Hand Gesture Control:</strong> If you explicitly turn on Hand Gesture Control, Glass Nova reads frames from your local webcam using OpenCV and MediaPipe solely on your PC to detect hand gestures. Webcam video is never uploaded or stored.</li>
+        <li><strong>Optional Web Search:</strong> When you ask Glass Nova to search the web, it opens your default browser to a standard search URL.</li>
+      </ul>
+    </section>
+
+    <section class="policy-card">
+      <h2>5. Local Storage, Settings, Encryption &amp; Desktop Companions</h2>
+      <ul>
+        <li><strong>Local Data Directory:</strong> Glass Nova stores user configuration and data locally on your Windows PC in <code>%APPDATA%\PC_Complete_Assistant</code>. This may include your optional <code>.env</code> file (containing your <code>GEMINI_API_KEY</code> if you set one), saved workflows, tasks, memories, local knowledge index, and permission audit log.</li>
+        <li><strong>Encryption at Rest:</strong> Local JSON state files (memories, tasks, permission audit logs, workflows, and local knowledge indexes) are encrypted at rest on Windows using <strong>Windows DPAPI</strong> (<code>CryptProtectData</code>), scoped to your Windows user account. Common secret patterns (such as API keys and tokens) are redacted before writing audit logs or local indexes.</li>
+        <li><strong>UI &amp; Companion Settings:</strong> Window layout, theme preferences, and settings for the 4 animated PySide6 desktop companions are stored locally via Qt <code>QSettings</code> (Windows Registry under <code>HKCU</code>). All companion rendering runs 100% locally.</li>
+        <li><strong>Your Control &amp; Deletion:</strong> Upgrading Glass Nova preserves <code>%APPDATA%\PC_Complete_Assistant</code>. When uninstalling, the Windows installer asks whether you want to keep or delete your local data folder (defaulting to Keep). You can also inspect or delete <code>%APPDATA%\PC_Complete_Assistant</code> manually at any time.</li>
+      </ul>
+    </section>
+
+    <section class="policy-card">
+      <h2>6. Software Update Checks &amp; Downloads</h2>
+      <ul>
+        <li><strong>Manual Update Check:</strong> When you click <strong>Check for Updates</strong> in Settings, Glass Nova makes a read-only HTTPS request to the official GitHub Releases API (<code>https://api.github.com/repos/tejaswaroop30/Glass-Nova/releases/latest</code>) using a generic <code>GlassNova/&lt;version&gt;</code> User-Agent. No personal data or device identifiers are sent.</li>
+        <li><strong>Verified Downloads:</strong> If you choose to download an update, Glass Nova downloads the official Windows installer from GitHub Releases into <code>%TEMP%\GlassNova\updates</code>, verifies its SHA-256 checksum, and only launches the interactive installer after your explicit confirmation. Requests to GitHub are subject to the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" target="_blank" rel="noopener noreferrer">GitHub General Privacy Statement</a>.</li>
+      </ul>
+    </section>
+
+    <section class="policy-card">
+      <h2>7. This Website (GitHub Pages)</h2>
+      <p>The Glass Nova project website (<code>https://tejaswaroop30.github.io/Glass-Nova/</code>) is a static site hosted on <strong>GitHub Pages</strong>. It does not set tracking cookies, run analytics scripts, or collect form submissions. As the hosting provider, GitHub may process standard web server connection logs (such as IP address and browser user agent) under the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" target="_blank" rel="noopener noreferrer">GitHub General Privacy Statement</a>.</p>
+    </section>
+
+    <section class="policy-card">
+      <h2>8. Open-Source Verification, Changes &amp; Contact</h2>
+      <p>Because Glass Nova is open-source, you can independently inspect every network request, permission check, and local storage routine in the public repository at <a href="https://github.com/tejaswaroop30/Glass-Nova" target="_blank" rel="noopener noreferrer">https://github.com/tejaswaroop30/Glass-Nova</a>.</p>
+      <p>If Glass Nova's data handling changes in a future release, this Privacy Policy will be updated on this page with a new "Last Updated" date.</p>
+      <p>For privacy or security questions, please open an issue on GitHub at <a href="https://github.com/tejaswaroop30/Glass-Nova/issues" target="_blank" rel="noopener noreferrer">https://github.com/tejaswaroop30/Glass-Nova/issues</a>.</p>
+    </section>
+  </main>
+
+  <footer class="policy-footer">
+    <div class="wrap footer-row">
+      <div><strong>Glass Nova</strong> &mdash; Open-source Windows AI desktop assistant.</div>
+      <div class="footer-links">
+        <a href="https://tejaswaroop30.github.io/Glass-Nova/">Home</a>
+        <a href="https://github.com/tejaswaroop30/Glass-Nova" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/tejaswaroop30/Glass-Nova/issues" target="_blank" rel="noopener noreferrer">Contact / Issues</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
