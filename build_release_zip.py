@@ -20,6 +20,7 @@ EXCLUDE_PY_NAMES = {
 }
 
 INCLUDE_ROOT_FILES = [
+    "Install_Nova.bat",
     "Start_Glass_Nova.bat",
     "Launch Glass Nova.vbs",
     "INSTALL.txt",

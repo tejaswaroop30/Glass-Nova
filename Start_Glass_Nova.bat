@@ -7,6 +7,7 @@ cd /d "%APP_DIR%"
 
 set "VENV_DIR=%APP_DIR%.venv"
 set "VENV_PY=%VENV_DIR%\Scripts\python.exe"
+set "VENV_PYW=%VENV_DIR%\Scripts\pythonw.exe"
 set "REQ_FILE=%APP_DIR%requirements.txt"
 set "NEED_INSTALL=0"
 
@@ -97,11 +98,15 @@ if /i "%NOVA_LAUNCHER_DRY_RUN%"=="1" (
 )
 
 echo [Glass Nova] Starting Glass Nova...
-"%VENV_PY%" "%APP_DIR%ui.py"
+if exist "%VENV_PYW%" (
+    start "" /D "%APP_DIR%" "%VENV_PYW%" "%APP_DIR%ui.py"
+) else (
+    start "" /D "%APP_DIR%" "%VENV_PY%" "%APP_DIR%ui.py"
+)
 if errorlevel 1 (
     set "EXIT_CODE=%ERRORLEVEL%"
     echo.
-    echo [Glass Nova] Glass Nova closed with an error ^(code %EXIT_CODE%^).
+    echo [Glass Nova] Could not launch Glass Nova ^(code %EXIT_CODE%^).
     echo Check the message above for details.
     echo.
     pause

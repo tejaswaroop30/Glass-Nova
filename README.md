@@ -93,20 +93,19 @@ Glass Nova runs as a two-process desktop architecture: a frameless PySide6 glass
 
 ## Installation & Quick Start
 
-### Option 1: Beginner Download — `v1.0.0-beta` ZIP (No Git Required, Recommended)
-1. Download **[GlassNova-Windows-Source-Launcher.zip](https://github.com/tejaswaroop30/Glass-Nova/releases/download/v1.0.0-beta/GlassNova-Windows-Source-Launcher.zip)** from the [v1.0.0-beta Release](https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v1.0.0-beta).
-2. Right-click the ZIP → **Extract All…** into a normal folder (e.g., `Desktop\GlassNova`).
-3. Open the `GlassNova` folder and double-click **`Start_Glass_Nova.bat`** (see `INSTALL.txt` inside the ZIP for step-by-step help).
-   - Uses official Python (signed by the Python Software Foundation) instead of an unsigned `.exe`, avoiding Windows 11 Smart App Control blocks.
-   - First online launch sets up `.venv`, installs dependencies, and caches the ~40 MB Vosk offline voice model. Subsequent launches start in seconds, even offline.
+### Option 1: Beginner Download — ZIP + Guided Installer (No Git Required, Recommended)
+1. Download **[GlassNova-Windows-Source-Launcher.zip](https://github.com/tejaswaroop30/Glass-Nova/releases/download/v1.0.0-beta/GlassNova-Windows-Source-Launcher.zip)** from the [v1.0.0-beta Release](https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v1.0.0-beta) (or click **Code → Download ZIP** on GitHub for the latest `main`).
+2. *(Windows 11 Smart App Control tip)* Right-click the downloaded ZIP → **Properties** → check **Unblock** → **Apply → OK**, then right-click → **Extract All…** into a normal folder (e.g., `Desktop\GlassNova`).
+3. Open the extracted folder and double-click **`Install_Nova.bat`** for guided first-time setup (checks Python, creates `.venv`, installs `requirements.txt`, and offers to launch).
+4. After setup, double-click **`Start_Glass_Nova.bat`** anytime to launch Glass Nova cleanly with no console window left open (see `INSTALL.txt` for step-by-step help).
 
-### Option 2: Clone from GitHub & One-Click Launch
+### Option 2: Clone from GitHub & Guided Setup
 1. Clone the repository:
    ```powershell
    git clone https://github.com/tejaswaroop30/Glass-Nova.git
    cd Glass-Nova
    ```
-2. Double-click **`Start_Glass_Nova.bat`** (automatically creates `.venv`, installs dependencies from `requirements.txt`, copies `.env.example` to `.env`, and launches `ui.py`).
+2. Double-click **`Install_Nova.bat`** (first-time setup) or **`Start_Glass_Nova.bat`** (quick launch with no console window).
 
 ### Option 3: Manual Setup (PowerShell)
 ```powershell
