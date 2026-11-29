@@ -248,3 +248,6 @@ No open-source license file (`LICENSE`) is currently present in this repository.
 ## Contributing
 
 Contributions, bug reports, and feature ideas are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+## Code Signing
+
+Glass Nova is seeking code-signing support from the SignPath Foundation to improve the trust and security of its Windows releases. If approved, Windows binaries will be signed through the SignPath Foundation program.
