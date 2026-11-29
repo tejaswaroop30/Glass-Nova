@@ -88,7 +88,32 @@ APP_DIR = (
     if getattr(sys, "frozen", False)
     else os.path.dirname(os.path.abspath(__file__))
 )
-MODEL_PATH = os.path.join(APP_DIR, "hand_landmarker.task")
+
+
+def resolve_model_path() -> str:
+    """Locate bundled hand_landmarker.task (checking PyInstaller _MEIPASS first when frozen)."""
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            bundled = os.path.join(meipass, "hand_landmarker.task")
+            if os.path.exists(bundled) and os.path.getsize(bundled) > 7_000_000:
+                return bundled
+    local_candidate = os.path.join(APP_DIR, "hand_landmarker.task")
+    if os.path.exists(local_candidate) and os.path.getsize(local_candidate) > 7_000_000:
+        return local_candidate
+    if getattr(sys, "frozen", False):
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            user_dir = os.path.join(appdata, "PC_Complete_Assistant")
+            try:
+                os.makedirs(user_dir, exist_ok=True)
+                return os.path.join(user_dir, "hand_landmarker.task")
+            except OSError:
+                pass
+    return local_candidate
+
+
+MODEL_PATH = resolve_model_path()
 
 # =====================================================================
 #  WINDOWS MOUSE CONTROL
@@ -292,25 +317,20 @@ class OpenCVDnnHandLandmarker:
         cache_dir = Path(task_path).resolve().parent / ".hand_dnn_cache"
         try:
             cache_dir.mkdir(parents=True, exist_ok=True)
+            # Verify cache directory is writable (falls back to temp when installed in read-only Program Files)
+            probe = cache_dir / ".write_probe"
+            probe.write_bytes(b"ok")
+            probe.unlink()
         except OSError:
             cache_dir = Path(tempfile.gettempdir()) / "nova_hand_dnn_cache"
             cache_dir.mkdir(parents=True, exist_ok=True)
         det_path = cache_dir / "hand_detector.tflite"
-        lm_path = cache_dir / "hand_landmarks_screen.tflite"
+        lm_path = cache_dir / "hand_landmarks_detector.tflite"
 
         if not det_path.exists() or not lm_path.exists():
             with zipfile.ZipFile(task_path, "r") as z:
                 det_path.write_bytes(z.read("hand_detector.tflite"))
-                raw_lm = bytearray(z.read("hand_landmarks_detector.tflite"))
-                # Swap conv_landmarks and conv_world_landmarks buffer indices so default output is 21x3 screen coords (0..224)
-                p_w_world = raw_lm.find(b"conv_world_landmarks/MatMul\x00") - 34
-                p_w_screen = raw_lm.find(b"conv_landmarks/MatMul\x00") - 34
-                p_b_screen = raw_lm.find(b"conv_landmarks/BiasAdd/ReadVariableOp/resource\x00") - 34
-                p_b_world = raw_lm.find(b"conv_world_landmarks/BiasAdd/ReadVariableOp/resource\x00") - 34
-                if min(p_w_world, p_w_screen, p_b_screen, p_b_world) > 0:
-                    raw_lm[p_w_world], raw_lm[p_w_screen] = raw_lm[p_w_screen], raw_lm[p_w_world]
-                    raw_lm[p_b_world], raw_lm[p_b_screen] = raw_lm[p_b_screen], raw_lm[p_b_world]
-                lm_path.write_bytes(raw_lm)
+                lm_path.write_bytes(z.read("hand_landmarks_detector.tflite"))
 
         self.det_net = cv2.dnn.readNetFromTFLite(str(det_path))
         self.lm_net = cv2.dnn.readNetFromTFLite(str(lm_path))
@@ -401,7 +421,7 @@ class OpenCVDnnHandLandmarker:
             if presence < 0.45:
                 continue
 
-            pts = self.lm_net.forward().reshape(21, 3)
+            pts = self.lm_net.forward("Identity").reshape(21, 3)
             lms = []
             xs, ys = [], []
             for px, py, pz in pts:
@@ -604,7 +624,13 @@ class GestureMouse:
 
     # ---------- one hand ----------
     def one_hand(self, hand, now, w, h):
-        palm = max(dist(hand[0], hand[9], w, h), 1.0)
+        raw_palm = dist(hand[0], hand[9], w, h)
+        if raw_palm < 12.0:
+            # Guard against collapsed/degenerate landmark detections triggering phantom pinches or DRAGGING
+            self.release_all()
+            self.status = "NO HAND"
+            return
+        palm = raw_palm
 
         idx = finger_up(hand, 8, 6, w, h)
         mid = finger_up(hand, 12, 10, w, h)

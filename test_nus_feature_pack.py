@@ -472,5 +472,66 @@ class ActionRouterAndBrokerTests(unittest.TestCase):
             mgr.player.close()
 
 
+class HandGestureTrackingFixTests(unittest.TestCase):
+    def test_opencv_dnn_landmarker_outputs_screen_pixel_coordinates(self):
+        import hand_gesture as hg
+        import numpy as np
+
+        if hg.cv2 is None or not Path(hg.MODEL_PATH).is_file():
+            self.skipTest("OpenCV or hand_landmarker.task unavailable")
+
+        trk = hg.OpenCVDnnHandLandmarker(hg.MODEL_PATH)
+        blob = np.random.default_rng(42).random((1, 3, 224, 224), dtype=np.float32)
+        trk.lm_net.setInput(blob)
+        pres_raw = trk.lm_net.forward("Identity_1")
+        pts_raw = trk.lm_net.forward("Identity")
+
+        self.assertEqual(pts_raw.size, 63)
+        self.assertEqual(pres_raw.size, 1)
+        # Screen coordinates are in 0..224 pixel range (not -0.1..+0.1 world meters)
+        self.assertGreater(float(pts_raw.max()), 20.0)
+        self.assertGreaterEqual(float(pts_raw.min()), -20.0)
+
+    def test_resolve_model_path_uses_meipass_when_frozen(self):
+        import hand_gesture as hg
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            meipass_dir = Path(tmp) / "_internal"
+            meipass_dir.mkdir()
+            bundled_model = meipass_dir / "hand_landmarker.task"
+            bundled_model.write_bytes(b"0" * 7_000_001)
+
+            with patch.object(sys, "frozen", True, create=True), \
+                 patch.object(sys, "_MEIPASS", str(meipass_dir), create=True):
+                resolved = hg.resolve_model_path()
+                self.assertEqual(Path(resolved), bundled_model)
+
+    def test_collapsed_landmarks_never_trigger_phantom_dragging_and_release_mouse(self):
+        import hand_gesture as hg
+        from unittest.mock import patch
+
+        gm = hg.GestureMouse()
+        collapsed = [hg.SimpleLandmark(0.5 + i * 1e-5, 0.5 + i * 1e-5, 0.0) for i in range(21)]
+
+        with patch.object(hg, "left_down") as mock_down, \
+             patch.object(hg, "left_up") as mock_up, \
+             patch.object(hg, "set_cursor"):
+            t = 10.0
+            for _ in range(10):
+                gm.update([collapsed], t, 640, 480)
+                t += 0.1
+            self.assertEqual(gm.status, "NO HAND")
+            self.assertEqual(gm.left_state, "idle")
+            mock_down.assert_not_called()
+
+            gm.left_state = "dragging"
+            gm.pinch = "left"
+            gm.update([collapsed], t + 0.1, 640, 480)
+            self.assertEqual(gm.left_state, "idle")
+            self.assertEqual(gm.status, "NO HAND")
+            mock_up.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
