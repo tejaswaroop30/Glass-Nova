@@ -23,6 +23,7 @@ from nova_workflows import (
 from nova_onboarding import (
     detect_local_capabilities, save_gemini_api_key, should_show_onboarding,
 )
+from nova_spotlight import SpotlightBar
 from nova_updater import (
     APP_VERSION, RELEASES_PAGE_URL, UpdateCheckResult, DownloadResult,
     check_for_updates, download_update_installer, format_size_mb,
@@ -179,6 +180,7 @@ class Nova(QMainWindow):
         tray_menu = QMenu()
         tray_menu.setStyleSheet(MENU_CSS)
         tray_menu.addAction('Open Glass Nova', self.open_main_window)
+        self.tray_spotlight_act = tray_menu.addAction('⚡ Quick-Ask Spotlight (Alt + Space)', self.toggle_spotlight)
         self.tray_gesture_act = tray_menu.addAction('Hand Gesture Mouse: Off', self.toggle_hand_gesture)
         self.tray_wake_act = tray_menu.addAction('Wake Word: Active', self.toggle_wake_word)
         self.tray_voice_out_act = tray_menu.addAction('Spoken Replies: On', self.toggle_voice_output)
@@ -214,6 +216,18 @@ class Nova(QMainWindow):
         self._point_shortcut = QShortcut(QKeySequence('Ctrl+Shift+P'), self)
         self._point_shortcut.setContext(Qt.ApplicationShortcut)
         self._point_shortcut.activated.connect(self.start_screen_pointing_ui)
+        self._spotlight_hotkey_label = 'Alt + Space'
+        self._spotlight_turn_active = False
+        self.spotlight = SpotlightBar(shortcut_label=self._spotlight_hotkey_label)
+        self.spotlight.submitted.connect(self._on_spotlight_submitted)
+        self.spotlight.mic_toggled.connect(self.toggle_voice)
+        self.spotlight.spoken_reply_toggled.connect(self.toggle_voice_output)
+        self.spotlight.point_screen_requested.connect(self._spotlight_point_at_screen)
+        self.spotlight.open_chat_requested.connect(self.open_chat_page)
+        self.spotlight.exit_requested.connect(self.quit_app)
+        self._spotlight_shortcut = QShortcut(QKeySequence('Alt+Space'), self)
+        self._spotlight_shortcut.setContext(Qt.ApplicationShortcut)
+        self._spotlight_shortcut.activated.connect(self.toggle_spotlight)
         self._global_hotkeys_registered = False
         self._register_lifecycle_components()
         QTimer.singleShot(300, self._register_win32_global_hotkeys)
@@ -237,6 +251,9 @@ class Nova(QMainWindow):
     def _close_overlays_and_dialogs(self):
         if hasattr(self, '_chat_timer') and self._chat_timer:
             self._chat_timer.stop()
+        if hasattr(self, 'spotlight') and self.spotlight is not None:
+            self.spotlight.hide()
+            self.spotlight.close()
         if getattr(self, '_active_region_selector', None) is not None:
             self._active_region_selector.close()
             self._active_region_selector = None
@@ -638,6 +655,8 @@ class Nova(QMainWindow):
         p, pv = self.panel('Settings', 'Configure your Gemini API key via the Setup Wizard or local .env file; never paste it into chat.')
         self.onboarding_btn = self.button('✨  Run Quick Setup Wizard', self.open_onboarding_wizard, 'primary')
         pv.addWidget(self.onboarding_btn)
+        self.spotlight_btn = self.button('⚡  Open Quick-Ask Spotlight (Alt + Space)', self.toggle_spotlight)
+        pv.addWidget(self.spotlight_btn)
         self.orb_check = self.button(
             'Disable floating bot' if self.orb.isVisible() else 'Enable floating bot',
             self.toggle_orb)
@@ -828,6 +847,35 @@ class Nova(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def open_chat_page(self):
+        self.open_main_window()
+        self.change_page(1)
+        if hasattr(self, 'chat_input') and self.chat_input is not None:
+            self.chat_input.setFocus()
+
+    def _sync_spotlight_status(self):
+        if hasattr(self, 'spotlight') and self.spotlight is not None:
+            self.spotlight.set_status(
+                ai_mode=getattr(self, 'ai_mode', 'hybrid'),
+                ai_provider=getattr(self, 'ai_provider', 'Local'),
+                mic_on=bool(self.mic_on or self.mic_starting),
+                assistant_state=getattr(self, 'assistant_state', 'idle'),
+                shortcut_label=getattr(self, '_spotlight_hotkey_label', 'Alt + Space'),
+                spoken_on=bool(getattr(self, 'voice_output', True)),
+            )
+
+    def toggle_spotlight(self):
+        if not hasattr(self, 'spotlight') or self.spotlight is None:
+            return
+        self._sync_spotlight_status()
+        self.spotlight.toggle_spotlight()
+
+    def _on_spotlight_submitted(self, msg: str):
+        self._spotlight_turn_active = bool(self.send_text_message(msg))
+
+    def _spotlight_point_at_screen(self, question: str = ''):
+        self.start_screen_pointing_ui(question=question or None)
+
     def _register_win32_global_hotkeys(self):
         """Register OS-wide Windows hotkeys via user32.RegisterHotKey on Nova's HWND (no background polling thread)."""
         if sys.platform != 'win32' or self._global_hotkeys_registered:
@@ -840,7 +888,24 @@ class Nova(QMainWindow):
             # 0x4E = 'N' (ID 9001: Toggle Floating Companion), 0x50 = 'P' (ID 9002: Point at Screen)
             r1 = bool(user32.RegisterHotKey(hwnd, 9001, 0x4006, 0x4E))
             r2 = bool(user32.RegisterHotKey(hwnd, 9002, 0x4006, 0x50))
-            self._global_hotkeys_registered = r1 or r2
+            # ID 9003: Quick-Ask Spotlight — Alt + Space (0x4001, 0x20), fallback Ctrl + Alt + Space (0x4003, 0x20)
+            r3 = bool(user32.RegisterHotKey(hwnd, 9003, 0x4001, 0x20))
+            if r3:
+                self._spotlight_hotkey_label = 'Alt + Space'
+            else:
+                r3 = bool(user32.RegisterHotKey(hwnd, 9003, 0x4003, 0x20))
+                if r3:
+                    self._spotlight_hotkey_label = 'Ctrl + Alt + Space'
+                    if hasattr(self, 'spotlight') and self.spotlight is not None:
+                        self.spotlight.set_shortcut_label(self._spotlight_hotkey_label)
+                    if hasattr(self, 'tray_spotlight_act') and self.tray_spotlight_act is not None:
+                        self.tray_spotlight_act.setText('⚡ Quick-Ask Spotlight (Ctrl + Alt + Space)')
+                    if hasattr(self, 'spotlight_btn') and self.spotlight_btn is not None:
+                        self.spotlight_btn.setText('⚡  Open Quick-Ask Spotlight (Ctrl + Alt + Space)')
+            # Prevent double-triggering when the main window is focused and Win32 global hotkey is active
+            if hasattr(self, '_spotlight_shortcut') and self._spotlight_shortcut is not None:
+                self._spotlight_shortcut.setEnabled(not r3)
+            self._global_hotkeys_registered = r1 or r2 or r3
         except Exception:
             pass
 
@@ -853,6 +918,7 @@ class Nova(QMainWindow):
             user32 = ctypes.windll.user32
             user32.UnregisterHotKey(hwnd, 9001)
             user32.UnregisterHotKey(hwnd, 9002)
+            user32.UnregisterHotKey(hwnd, 9003)
         except Exception:
             pass
         self._global_hotkeys_registered = False
@@ -870,6 +936,9 @@ class Nova(QMainWindow):
                         return True, 0
                     elif hk_id == 9002:
                         QTimer.singleShot(0, self.start_screen_pointing_ui)
+                        return True, 0
+                    elif hk_id == 9003:
+                        QTimer.singleShot(0, self.toggle_spotlight)
                         return True, 0
             except Exception:
                 pass
@@ -1175,15 +1244,44 @@ class Nova(QMainWindow):
             )
 
     def _prompt_permission(self, req_id: str, cat: str, details: str) -> str:
-        self.open_main_window()
+        spotlight_mode = bool(
+            getattr(self, '_spotlight_turn_active', False)
+            or (hasattr(self, 'spotlight') and self.spotlight is not None and self.spotlight.isVisible())
+        )
+        main_visible = bool(self.isVisible() and not self.isMinimized())
+        standalone_popup = spotlight_mode or not main_visible
+        if not standalone_popup:
+            self.open_main_window()
         was_wake_listening = bool(
             hasattr(self, 'wake_listener') and self.wake_listener and self.wake_listener.status == 'listening'
         )
         if was_wake_listening:
             self.wake_listener.pause()
-        dlg = PermissionDialog(cat, details, self)
+        dlg = PermissionDialog(cat, details, None if standalone_popup else self)
+        dlg.setWindowModality(Qt.ApplicationModal)
+        if standalone_popup:
+            dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+            if screen is not None:
+                dlg.adjustSize()
+                geo = screen.availableGeometry()
+                dlg.move(
+                    geo.x() + (geo.width() - dlg.width()) // 2,
+                    geo.y() + (geo.height() - dlg.height()) // 2,
+                )
         self._active_perm_dialogs[req_id] = dlg
         try:
+            if standalone_popup:
+                def _focus_perm_popup(d=dlg):
+                    d.raise_()
+                    d.activateWindow()
+                    if sys.platform == 'win32' and os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
+                        try:
+                            import ctypes
+                            ctypes.windll.user32.SetForegroundWindow(int(d.winId()))
+                        except Exception:
+                            pass
+                QTimer.singleShot(0, _focus_perm_popup)
             dlg.exec()
         finally:
             self._active_perm_dialogs.pop(req_id, None)
@@ -1244,6 +1342,7 @@ class Nova(QMainWindow):
             txt, bg, border, col = labels.get(s, labels['idle'])
             self.state_badge.setText(txt)
             self.state_badge.setStyleSheet(f'padding:3px 10px;background:{bg};border:1px solid {border};border-radius:10px;font-size:9pt;font-weight:700;color:{col}')
+        self._sync_spotlight_status()
 
     def _show_companion_only(self):
         if hasattr(self, 'orb') and self.orb:
@@ -1402,9 +1501,19 @@ class Nova(QMainWindow):
         self.append_log(line)
     def _on_event(self, ev):
         t, text = ev.get('t'), str(ev.get('text', ''))
-        if t == 'user': self._chat_stream('voice', text)
-        elif t == 'model': self._awaiting_reply = False; self._chat_stream('model', text)
-        elif t == 'turn_end': self._awaiting_reply = False; self._chat_close('voice'); self._chat_close('model'); self._chat_dirty()
+        if t == 'user':
+            self._chat_stream('voice', text)
+            if hasattr(self, 'spotlight') and self.spotlight is not None and self.spotlight.isVisible():
+                self.spotlight.append_voice_prompt_chunk(text)
+        elif t == 'model':
+            self._awaiting_reply = False; self._chat_stream('model', text)
+            if hasattr(self, 'spotlight') and self.spotlight is not None and (self.spotlight.isVisible() or getattr(self, '_spotlight_turn_active', False)):
+                self.spotlight.append_reply_chunk(text)
+        elif t == 'turn_end':
+            self._awaiting_reply = False; self._chat_close('voice'); self._chat_close('model'); self._chat_dirty()
+            self._spotlight_turn_active = False
+            if hasattr(self, 'spotlight') and self.spotlight is not None:
+                self.spotlight.finish_reply()
         elif t == 'state': self.set_orb_state(str(ev.get('v', 'idle')))
         elif t == 'status':
             self.backend_state = str(ev.get('v', '')); self._refresh_status()
@@ -1555,8 +1664,16 @@ class Nova(QMainWindow):
                 self.append_log(f"[Workflow Replay] Finished '{wf_name}': {outcome}")
                 self._ui_refresh_workflows()
         elif t == 'log': self.append_log(text)
-        elif t == 'error': self.append_log(text); self._chat_error(text)
-        elif t == 'fatal': self.append_log(text); self._fatal_shown = True; self._chat_error(text)
+        elif t == 'error':
+            self.append_log(text); self._chat_error(text)
+            if hasattr(self, 'spotlight') and self.spotlight is not None and (self.spotlight.isVisible() or getattr(self, '_spotlight_turn_active', False)):
+                self.spotlight.show_error(text)
+            self._spotlight_turn_active = False
+        elif t == 'fatal':
+            self.append_log(text); self._fatal_shown = True; self._chat_error(text)
+            if hasattr(self, 'spotlight') and self.spotlight is not None and (self.spotlight.isVisible() or getattr(self, '_spotlight_turn_active', False)):
+                self.spotlight.show_error(text)
+            self._spotlight_turn_active = False
     def append_log(self, text): self.activity.append(text.rstrip()); self.log.append(text.rstrip())
     def _backend_error(self, err):
         if err == QProcess.FailedToStart:
@@ -1598,13 +1715,23 @@ class Nova(QMainWindow):
         bar = self.chatlog.verticalScrollBar(); bar.setValue(bar.maximum())
 
     # -- typed chat: sent into the SAME live session the microphone uses
-    def send_chat(self):
-        msg = self.chat_input.text().strip()
-        if not msg or not self.ensure_backend(): return
-        self.chat_input.clear(); self._chat_close('voice'); self._chat_close('model')
+    def send_text_message(self, msg: str):
+        msg = str(msg or '').strip()
+        if not msg or not self.ensure_backend():
+            return False
+        self._chat_close('voice'); self._chat_close('model')
         self.chat_entries.append({'role': 'you', 'text': msg, 'open': False}); del self.chat_entries[:-300]
         self._awaiting_reply = True; self._chat_dirty(); self.set_orb_state('thinking')
-        self.send_cmd(cmd='text', text=msg); self.chat_input.setFocus()
+        self.send_cmd(cmd='text', text=msg)
+        return True
+
+    def send_chat(self):
+        msg = self.chat_input.text().strip()
+        if not msg:
+            return
+        if self.send_text_message(msg):
+            self.chat_input.clear()
+            self.chat_input.setFocus()
     def _voice_out_text(self):
         txt = 'Spoken replies: On   (click to turn off)' if self.voice_output else 'Spoken replies: Off   (click to turn on)'
         if hasattr(self, 'voice_out_btn'): self.voice_out_btn.setText(txt)
@@ -1668,6 +1795,7 @@ class Nova(QMainWindow):
                 f"Wake Word: {wake_txt}   •   "
                 f"AI: {mode_lbl} ({prov_lbl})"
             )
+        self._sync_spotlight_status()
 
     def stop_speaking_ui(self):
         """Immediately stop Nova from speaking right now without disabling future spoken replies."""

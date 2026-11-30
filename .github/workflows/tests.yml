@@ -45,6 +45,7 @@ jobs:
           python -B test_workflows_milestone.py -v
           python -B test_installer_and_updater.py -v
           python -B test_onboarding.py -v
+          python -B test_spotlight.py -v
 
       - name: Run Glass Nova integration tests
         env:
