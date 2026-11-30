@@ -3,16 +3,19 @@ import html
 import json
 import math
 import random
+import threading
 import time
 
 from PySide6.QtCore import Qt, QPointF, QRectF, QTimer, Signal
 from PySide6.QtGui import QColor as C, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QPushButton, QSlider, QTextEdit, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QPushButton, QRadioButton, QSlider,
+    QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from bot import cl, lgrad, st
+from nova_onboarding import detect_local_capabilities, test_gemini_api_key, validate_gemini_api_key_format
 from nova_workflows import Workflow, WorkflowStep
 from permissions import CATEGORIES
 
@@ -1022,3 +1025,327 @@ class WorkflowDebuggerDialog(QDialog):
             return
         self.request_live_replay = True
         self.accept()
+
+
+class OnboardingWizardDialog(QDialog):
+    """3-step glass First-Run Onboarding Wizard for Glass Nova."""
+
+    _key_test_done = Signal(bool, str)
+
+    COMPANION_OPTIONS = (
+        ("mechanical", "Nova Robot", "Classic holographic glass assistant orb & mechanical bot"),
+        ("ghost", "Cyber Ghost", "Floating translucent cyber spirit companion"),
+        ("cloudy", "Cloudy", "Soft floating cloud companion"),
+        ("pet", "Desktop Pet", "Playful animated desktop pet companion"),
+        ("none", "No Companion", "Keep the desktop clean (you can enable one anytime in Settings)"),
+    )
+
+    def __init__(
+        self,
+        parent=None,
+        capabilities: dict | None = None,
+        current_bot_kind: str = "mechanical",
+        current_text_only: bool = False,
+        current_auto_start_mic: bool = False,
+        test_key_fn=None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("Welcome to Glass Nova — Quick Setup")
+        self.setModal(True)
+        self.resize(600, 500)
+        self.setMinimumSize(540, 460)
+        self.caps = capabilities if capabilities is not None else detect_local_capabilities()
+        self._test_key_fn = test_key_fn or test_gemini_api_key
+        self.result_config: dict | None = None
+        self.skipped = False
+        self._key_test_done.connect(self._on_key_test_finished)
+
+        self.setStyleSheet(
+            "QDialog{background:#071324;color:#eaf6ff;font-family:'Segoe UI',sans-serif;font-size:10pt}"
+            "QFrame#card{background:rgba(12,26,48,225);border:1px solid rgba(90,200,255,115);border-radius:14px}"
+            "QLabel#title{font-size:15pt;font-weight:700;color:#eaf8ff}"
+            "QLabel#sub{color:#9cc3dc;font-size:9.5pt}"
+            "QLabel#pill_active{padding:4px 12px;border-radius:10px;background:rgba(56,232,255,48);border:1px solid #38e8ff;color:#e6fbff;font-weight:700;font-size:9pt}"
+            "QLabel#pill_idle{padding:4px 12px;border-radius:10px;background:rgba(15,35,60,150);border:1px solid rgba(90,170,220,70);color:#8ab0cc;font-size:9pt}"
+            "QRadioButton{spacing:8px;color:#eaf6ff;font-weight:600;padding:4px 2px}"
+            "QLineEdit{background:rgba(4,16,32,220);border:1px solid rgba(90,195,245,140);border-radius:9px;padding:8px 10px;color:#eaf8ff;font-size:10pt}"
+            "QPushButton{background:rgba(20,46,78,200);border:1px solid rgba(90,195,245,130);border-radius:10px;padding:8px 16px;color:#eaf8ff;font-weight:600}"
+            "QPushButton:hover{background:rgba(32,70,114,225);border-color:#5efaff}"
+            "QPushButton#primary{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #2ad8f5,stop:1 #6c63ff);border:none;color:#04101f;font-weight:700}"
+            "QPushButton#primary:hover{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #55e6ff,stop:1 #837bff)}"
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
+
+        # Top step indicator bar
+        step_row = QHBoxLayout()
+        step_row.setSpacing(8)
+        self._step_pills = []
+        for label in ("1. AI Setup", "2. Voice & Style", "3. Companion"):
+            pill = QLabel(label)
+            step_row.addWidget(pill)
+            self._step_pills.append(pill)
+        step_row.addStretch(1)
+        root.addLayout(step_row)
+
+        self.pages = QStackedWidget()
+        root.addWidget(self.pages, 1)
+
+        self._build_step1_ai()
+        self._build_step2_voice(current_text_only, current_auto_start_mic)
+        self._build_step3_companion(current_bot_kind)
+
+        # Bottom navigation bar
+        nav = QHBoxLayout()
+        nav.setSpacing(10)
+        self.skip_btn = QPushButton("Skip for now")
+        self.skip_btn.clicked.connect(self._on_skip)
+        self.back_btn = QPushButton("← Back")
+        self.back_btn.clicked.connect(self._on_back)
+        self.next_btn = QPushButton("Next →")
+        self.next_btn.setObjectName("primary")
+        self.next_btn.clicked.connect(self._on_next)
+        nav.addWidget(self.skip_btn)
+        nav.addStretch(1)
+        nav.addWidget(self.back_btn)
+        nav.addWidget(self.next_btn)
+        root.addLayout(nav)
+
+        self._set_step(0)
+
+    def _build_step1_ai(self):
+        page = QFrame()
+        page.setObjectName("card")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        t = QLabel("Welcome to Glass Nova")
+        t.setObjectName("title")
+        lay.addWidget(t)
+        s = QLabel("Choose how you want Glass Nova to think. You can change this anytime in Settings — no Notepad .env editing needed.")
+        s.setObjectName("sub")
+        s.setWordWrap(True)
+        lay.addWidget(s)
+
+        self.mode_hybrid_radio = QRadioButton("Online + Offline Hybrid (Recommended — Gemini Live + local fallback)")
+        self.mode_offline_radio = QRadioButton("100% Offline Local Mode (No API key required)")
+        self.mode_hybrid_radio.setChecked(True)
+        self.mode_hybrid_radio.toggled.connect(self._sync_ai_mode_fields)
+        lay.addWidget(self.mode_hybrid_radio)
+        lay.addWidget(self.mode_offline_radio)
+
+        # API Key box
+        self.key_container = QWidget()
+        kv = QVBoxLayout(self.key_container)
+        kv.setContentsMargins(22, 4, 0, 4)
+        kv.setSpacing(6)
+        hint = QLabel("Paste your Google Gemini API key (free key at aistudio.google.com). Saved privately to %APPDATA%\\PC_Complete_Assistant\\.env:")
+        hint.setObjectName("sub")
+        hint.setWordWrap(True)
+        kv.addWidget(hint)
+
+        key_row = QHBoxLayout()
+        key_row.setSpacing(8)
+        self.api_key_input = QLineEdit()
+        self.api_key_input.setEchoMode(QLineEdit.Password)
+        if self.caps.get("has_gemini_key"):
+            self.api_key_input.setPlaceholderText("Gemini API key already configured ✓ (leave blank to keep existing)")
+        else:
+            self.api_key_input.setPlaceholderText("AIza... (optional — leave blank to set later)")
+        self.show_key_chk = QCheckBox("Show")
+        self.show_key_chk.toggled.connect(
+            lambda checked: self.api_key_input.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password)
+        )
+        self.test_key_btn = QPushButton("Test Key")
+        self.test_key_btn.clicked.connect(self._on_test_key)
+        key_row.addWidget(self.api_key_input, 1)
+        key_row.addWidget(self.show_key_chk)
+        key_row.addWidget(self.test_key_btn)
+        kv.addLayout(key_row)
+
+        self.key_status_lbl = QLabel(
+            "✓ Existing Gemini API key detected." if self.caps.get("has_gemini_key") else ""
+        )
+        self.key_status_lbl.setStyleSheet("color:#6ee7b7;font-size:9pt")
+        self.key_status_lbl.setWordWrap(True)
+        kv.addWidget(self.key_status_lbl)
+        lay.addWidget(self.key_container)
+
+        ollama_txt = (
+            "● Local Ollama detected (http://127.0.0.1:11434) — offline AI chat ready."
+            if self.caps.get("ollama_running")
+            else "○ Local Ollama not running right now — basic offline commands & Vosk voice still work immediately."
+        )
+        self.ollama_status_lbl = QLabel(ollama_txt)
+        self.ollama_status_lbl.setObjectName("sub")
+        self.ollama_status_lbl.setWordWrap(True)
+        lay.addWidget(self.ollama_status_lbl)
+        lay.addStretch(1)
+        self.pages.addWidget(page)
+
+    def _build_step2_voice(self, current_text_only: bool, current_auto_start_mic: bool = False):
+        page = QFrame()
+        page.setObjectName("card")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        t = QLabel("Voice & Interaction Style")
+        t.setObjectName("title")
+        lay.addWidget(t)
+        s = QLabel("Pick your preferred default mode. You can switch between Voice and Text-Only Mode with one click anytime.")
+        s.setObjectName("sub")
+        s.setWordWrap(True)
+        lay.addWidget(s)
+
+        self.style_voice_radio = QRadioButton("Voice + Typed Chat (Recommended — spoken replies & local wake word ON)")
+        self.style_text_radio = QRadioButton("Text-Only Mode (Silent & Private — mic OFF, spoken replies OFF)")
+        if current_text_only:
+            self.style_text_radio.setChecked(True)
+        else:
+            self.style_voice_radio.setChecked(True)
+        lay.addWidget(self.style_voice_radio)
+        lay.addWidget(self.style_text_radio)
+
+        self.auto_start_mic_chk = QCheckBox("Automatically start microphone listening when Glass Nova opens")
+        self.auto_start_mic_chk.setChecked(bool(current_auto_start_mic) and not current_text_only)
+        self.auto_start_mic_chk.setEnabled(not current_text_only)
+        self.style_voice_radio.toggled.connect(lambda checked: self.auto_start_mic_chk.setEnabled(checked))
+        lay.addWidget(self.auto_start_mic_chk)
+
+        mics = int(self.caps.get("mic_count", 0))
+        mic_msg = (
+            f"🎙 Detected {mics} microphone input device(s) on this PC."
+            if mics > 0
+            else "🎙 No active microphone detected right now (Text-Only Mode works great without a mic)."
+        )
+        self.mic_info_lbl = QLabel(mic_msg)
+        self.mic_info_lbl.setStyleSheet("padding:10px 12px;background:rgba(16,42,74,170);border:1px solid rgba(90,195,245,95);border-radius:10px;color:#c9f3ff")
+        self.mic_info_lbl.setWordWrap(True)
+        lay.addWidget(self.mic_info_lbl)
+
+        priv = QLabel("🔒 Privacy note: Glass Nova never captures your screen or controls your mouse/keyboard without your explicit permission prompt.")
+        priv.setObjectName("sub")
+        priv.setWordWrap(True)
+        lay.addWidget(priv)
+        lay.addStretch(1)
+        self.pages.addWidget(page)
+
+    def _build_step3_companion(self, current_bot_kind: str):
+        page = QFrame()
+        page.setObjectName("card")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        t = QLabel("Pick Your Desktop Companion")
+        t.setObjectName("title")
+        lay.addWidget(t)
+        s = QLabel("Choose an animated desktop companion to float on your screen (100% local, zero cloud data). You can switch or hide it anytime.")
+        s.setObjectName("sub")
+        s.setWordWrap(True)
+        lay.addWidget(s)
+
+        self._companion_radios: dict[str, QRadioButton] = {}
+        selected_key = current_bot_kind if any(k == current_bot_kind for k, _, _ in self.COMPANION_OPTIONS) else "mechanical"
+        for key, title, desc in self.COMPANION_OPTIONS:
+            rb = QRadioButton(f"{title} — {desc}")
+            rb.setChecked(key == selected_key)
+            lay.addWidget(rb)
+            self._companion_radios[key] = rb
+
+        self.summary_lbl = QLabel("")
+        self.summary_lbl.setStyleSheet("padding:10px 12px;background:rgba(20,54,84,170);border:1px solid rgba(94,250,255,100);border-radius:10px;color:#dff8ff;font-size:9.2pt")
+        self.summary_lbl.setWordWrap(True)
+        lay.addWidget(self.summary_lbl)
+        lay.addStretch(1)
+        self.pages.addWidget(page)
+
+    def _sync_ai_mode_fields(self):
+        self.key_container.setEnabled(self.mode_hybrid_radio.isChecked())
+
+    def _on_test_key(self):
+        raw = self.api_key_input.text().strip()
+        if not raw:
+            self.key_status_lbl.setStyleSheet("color:#fbbf24;font-size:9pt")
+            self.key_status_lbl.setText("Paste your Gemini API key above first, or select 100% Offline Local Mode.")
+            return
+        self.test_key_btn.setEnabled(False)
+        self.key_status_lbl.setStyleSheet("color:#a5f1ff;font-size:9pt")
+        self.key_status_lbl.setText("Testing Gemini API key…")
+
+        def _worker():
+            ok, msg = self._test_key_fn(raw)
+            try:
+                self._key_test_done.emit(bool(ok), str(msg))
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, daemon=True, name="NovaKeyTestThread").start()
+
+    def _on_key_test_finished(self, ok: bool, msg: str):
+        self.test_key_btn.setEnabled(True)
+        self.key_status_lbl.setStyleSheet("color:#6ee7b7;font-size:9pt" if ok else "color:#fda4af;font-size:9pt")
+        self.key_status_lbl.setText(("✓ " if ok else "✕ ") + msg)
+
+    def _update_summary(self):
+        ai_txt = "Hybrid (Gemini + Offline)" if self.mode_hybrid_radio.isChecked() else "100% Offline Local Mode"
+        voice_txt = "Text-Only Mode" if self.style_text_radio.isChecked() else "Voice + Typed Chat"
+        comp_key = self._selected_companion()
+        comp_name = next((t for k, t, _ in self.COMPANION_OPTIONS if k == comp_key), comp_key)
+        self.summary_lbl.setText(f"Ready to launch:\n• AI Mode: {ai_txt}\n• Style: {voice_txt}\n• Companion: {comp_name}")
+
+    def _selected_companion(self) -> str:
+        for key, rb in self._companion_radios.items():
+            if rb.isChecked():
+                return key
+        return "mechanical"
+
+    def _set_step(self, idx: int):
+        idx = max(0, min(self.pages.count() - 1, idx))
+        self.pages.setCurrentIndex(idx)
+        for i, pill in enumerate(self._step_pills):
+            pill.setObjectName("pill_active" if i == idx else "pill_idle")
+            pill.style().unpolish(pill)
+            pill.style().polish(pill)
+        self.back_btn.setEnabled(idx > 0)
+        if idx == self.pages.count() - 1:
+            self._update_summary()
+            self.next_btn.setText("✓  Finish & Launch")
+        else:
+            self.next_btn.setText("Next →")
+
+    def _on_back(self):
+        self._set_step(self.pages.currentIndex() - 1)
+
+    def _on_next(self):
+        idx = self.pages.currentIndex()
+        if idx == 0 and self.mode_hybrid_radio.isChecked():
+            raw = self.api_key_input.text().strip()
+            if raw:
+                ok, msg = validate_gemini_api_key_format(raw)
+                if not ok:
+                    self.key_status_lbl.setStyleSheet("color:#fda4af;font-size:9pt")
+                    self.key_status_lbl.setText(f"✕ {msg}")
+                    return
+        if idx < self.pages.count() - 1:
+            self._set_step(idx + 1)
+            return
+        comp = self._selected_companion()
+        self.result_config = {
+            "ai_mode": "hybrid" if self.mode_hybrid_radio.isChecked() else "offline",
+            "api_key": self.api_key_input.text().strip() if self.mode_hybrid_radio.isChecked() else "",
+            "text_only": self.style_text_radio.isChecked(),
+            "auto_start_mic": bool(self.auto_start_mic_chk.isChecked()) and not self.style_text_radio.isChecked(),
+            "bot_kind": "mechanical" if comp == "none" else comp,
+            "show_companion": comp != "none",
+        }
+        self.accept()
+
+    def _on_skip(self):
+        self.skipped = True
+        self.result_config = None
+        self.reject()

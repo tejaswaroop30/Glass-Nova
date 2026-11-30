@@ -20,6 +20,9 @@ from nova_workflows import (
     Workflow, WorkflowStep, WorkflowRecorder, WorkflowStore, WorkflowPlayer,
     list_workflow_templates, instantiate_template, WorkflowDebugger,
 )
+from nova_onboarding import (
+    detect_local_capabilities, save_gemini_api_key, should_show_onboarding,
+)
 from nova_updater import (
     APP_VERSION, RELEASES_PAGE_URL, UpdateCheckResult, DownloadResult,
     check_for_updates, download_update_installer, format_size_mb,
@@ -28,7 +31,7 @@ from nova_updater import (
 
 from bot import DesktopBot, STATES, cl, ease, glow, gold, hl, lgrad, onyx, pearl, rgrad, st
 from ui_dialogs import (
-    MicSensitivityWidget, MicWaveformCanvas, PermissionDialog,
+    MicSensitivityWidget, MicWaveformCanvas, OnboardingWizardDialog, PermissionDialog,
     WalkthroughHighlightOverlay, WorkflowEditorDialog, WorkflowStepConfirmDialog,
     WorkflowTemplatesDialog, WorkflowDebuggerDialog,
 )
@@ -65,7 +68,9 @@ class Nova(QMainWindow):
             wake_word_enabled=self.wake_enabled,
             text_mode_locked=self.text_mode_active,
         )
-        self.ai_mode = 'hybrid'
+        saved_ai_mode = str(self.settings.value('ai_mode', 'hybrid')).strip().lower()
+        self.ai_mode = saved_ai_mode if saved_ai_mode in ('offline', 'hybrid', 'online') else 'hybrid'
+        self.auto_start_mic = str(self.settings.value('auto_start_mic', 'false')).strip().lower() == 'true'
         self.ai_provider = 'Local'
         self.gesture_active = False
         self._active_perm_dialogs = {}
@@ -226,6 +231,8 @@ class Nova(QMainWindow):
         self.lifecycle.register('overlays_and_dialogs', stop_fn=self._close_overlays_and_dialogs, priority=60)
         self.lifecycle.register('hotkeys', stop_fn=self._unregister_win32_global_hotkeys, priority=70)
         self.lifecycle.start_all()
+        QTimer.singleShot(450, self._maybe_show_first_run_onboarding)
+        QTimer.singleShot(650, self._maybe_auto_start_mic)
 
     def _close_overlays_and_dialogs(self):
         if hasattr(self, '_chat_timer') and self._chat_timer:
@@ -243,6 +250,120 @@ class Nova(QMainWindow):
     def _close_all_companions(self):
         for b in self.bots.values():
             b.close()
+
+    def _maybe_show_first_run_onboarding(self):
+        if should_show_onboarding(self.settings):
+            self.open_onboarding_wizard()
+
+    def _maybe_auto_start_mic(self):
+        if os.environ.get('QT_QPA_PLATFORM', '').strip().lower() == 'offscreen':
+            return
+        if self.auto_start_mic and not self.text_mode_active and not self.mic_on and not self.mic_starting:
+            self.toggle_voice()
+
+    def _update_auto_mic_btn_text(self):
+        if hasattr(self, 'auto_mic_btn'):
+            self.auto_mic_btn.setText(
+                f"🎙  Auto-Start Mic on Launch: {'On' if self.auto_start_mic else 'Off'}"
+            )
+
+    def toggle_auto_start_mic(self):
+        self.auto_start_mic = not self.auto_start_mic
+        self.settings.setValue('auto_start_mic', 'true' if self.auto_start_mic else 'false')
+        self._update_auto_mic_btn_text()
+        self.append_log(f"[Setup] Auto-start mic on launch {'enabled' if self.auto_start_mic else 'disabled'}.")
+
+    def open_onboarding_wizard(self):
+        dlg = OnboardingWizardDialog(
+            self,
+            capabilities=detect_local_capabilities(local_dir=ROOT),
+            current_bot_kind=self.bot_kind,
+            current_text_only=self.text_mode_active,
+            current_auto_start_mic=self.auto_start_mic,
+        )
+        accepted = dlg.exec() == QDialog.Accepted
+        self.settings.setValue('onboarding_completed', 'true')
+        if accepted and dlg.result_config:
+            self._apply_onboarding_config(dlg.result_config)
+
+    def _apply_onboarding_config(self, cfg: dict):
+        self.settings.setValue('onboarding_completed', 'true')
+        if not isinstance(cfg, dict):
+            return
+
+        # 1. AI mode & optional Gemini API key (never log the raw key)
+        desired_mode = 'offline' if cfg.get('ai_mode') == 'offline' else 'hybrid'
+        self.ai_mode = desired_mode
+        self.settings.setValue('ai_mode', desired_mode)
+        if hasattr(self, 'mode_badge'):
+            self.mode_badge.setText('🔒 Offline • Local' if desired_mode == 'offline' else '⚡ Hybrid • Ready')
+        if self.backend_running():
+            self.send_cmd(cmd='set_ai_mode', mode=desired_mode)
+
+        api_key = str(cfg.get('api_key') or '').strip()
+        if desired_mode == 'hybrid' and api_key:
+            ok, msg = save_gemini_api_key(api_key)
+            if ok:
+                env = self.process.processEnvironment()
+                env.insert('GEMINI_API_KEY', api_key)
+                self.process.setProcessEnvironment(env)
+                self.append_log('[Setup] Saved Gemini API key to %APPDATA%\\PC_Complete_Assistant\\.env.')
+            else:
+                self.append_log(f'[Setup] API key not saved: {msg}')
+
+        # 2. Interaction style (Voice + Chat vs Text-Only Mode)
+        want_text_only = bool(cfg.get('text_only', False))
+        self.text_mode_active = want_text_only
+        self.settings.setValue('text_mode_active', 'true' if want_text_only else 'false')
+        if want_text_only:
+            self.voice_output = False
+            self.settings.setValue('voice_output', 'false')
+            if hasattr(self, 'voice_state'):
+                self.voice_state.text_mode_locked = True
+                self.voice_state.spoken_replies = False
+                self.voice_state.mic_listening = False
+        else:
+            self.voice_output = True
+            self.settings.setValue('voice_output', 'true')
+            if hasattr(self, 'voice_state'):
+                self.voice_state.text_mode_locked = False
+                self.voice_state.spoken_replies = True
+        if hasattr(self, '_voice_out_text'):
+            self._voice_out_text()
+        if hasattr(self, '_sync_chat_voice_controls'):
+            self._sync_chat_voice_controls()
+
+        # 2b. Opt-in Auto-Start Mic on Launch
+        self.auto_start_mic = bool(cfg.get('auto_start_mic', False)) and not want_text_only
+        self.settings.setValue('auto_start_mic', 'true' if self.auto_start_mic else 'false')
+        self._update_auto_mic_btn_text()
+        if self.auto_start_mic and not self.mic_on and not self.mic_starting and os.environ.get('QT_QPA_PLATFORM', '').strip().lower() != 'offscreen':
+            QTimer.singleShot(250, self._maybe_auto_start_mic)
+
+        # 3. Companion selection & visibility
+        desired_bot = str(cfg.get('bot_kind') or self.bot_kind)
+        if desired_bot in BOT_NAMES and desired_bot != self.bot_kind:
+            new_orb = self._make_bot(desired_bot)
+            if new_orb is not None:
+                try:
+                    self.orb.hide()
+                except Exception:
+                    pass
+                self.bot_kind = desired_bot
+                self.orb = new_orb
+                self.settings.setValue('bot_kind', self.bot_kind)
+                if hasattr(self, '_bot_text'):
+                    self._bot_text()
+
+        show_comp = bool(cfg.get('show_companion', True))
+        if hasattr(self, 'orb') and self.orb is not None:
+            if show_comp:
+                self.orb.show()
+            else:
+                self.orb.hide()
+            if hasattr(self, 'orb_check'):
+                self.orb_check.setText('Disable floating bot' if self.orb.isVisible() else 'Enable floating bot')
+        self.append_log('[Setup] Onboarding preferences applied.')
 
     # -- builders
     def button(self, text, fn, name=None):
@@ -514,7 +635,9 @@ class Nova(QMainWindow):
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         container = QWidget(); v = QVBoxLayout(container); v.setContentsMargins(0, 0, 6, 0); v.setSpacing(10)
-        p, pv = self.panel('Settings', 'Keep your Gemini API key in the local .env file; never paste it into chat.')
+        p, pv = self.panel('Settings', 'Configure your Gemini API key via the Setup Wizard or local .env file; never paste it into chat.')
+        self.onboarding_btn = self.button('✨  Run Quick Setup Wizard', self.open_onboarding_wizard, 'primary')
+        pv.addWidget(self.onboarding_btn)
         self.orb_check = self.button(
             'Disable floating bot' if self.orb.isVisible() else 'Enable floating bot',
             self.toggle_orb)
@@ -525,6 +648,9 @@ class Nova(QMainWindow):
 
         # Wake word toggle
         self.wake_btn = self.button('', self.toggle_wake_word); pv.addWidget(self.wake_btn); self._update_wake_btn_text()
+
+        # Auto-start microphone on launch toggle (opt-in)
+        self.auto_mic_btn = self.button('', self.toggle_auto_start_mic); pv.addWidget(self.auto_mic_btn); self._update_auto_mic_btn_text()
 
         # Start with Windows toggle
         self.startup_btn = self.button('', self.toggle_startup); pv.addWidget(self.startup_btn); self._update_startup_btn_text()
