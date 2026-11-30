@@ -6,7 +6,7 @@ on:
       from_version:
         description: "Baseline Glass Nova version to install first"
         required: true
-        default: "1.1.0-beta"
+        default: "1.2.0-beta"
       from_sha256:
         description: "Expected SHA-256 of baseline installer"
         required: true

@@ -8,7 +8,7 @@
 ;  - Never logs or touches user secrets or API keys
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0-beta"
+  #define MyAppVersion "1.2.0-beta"
 #endif
 
 #define MyAppName "Glass Nova"
