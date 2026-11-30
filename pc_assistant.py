@@ -1889,6 +1889,72 @@ class LiveManager:
                     self.set_state(self._rest_state())
                     emit("error", text="Gemini Live is currently offline. Local commands (e.g., 'open calculator', 'open downloads', 'mute volume', 'take screenshot', 'system status', 'what time is it') work offline right now!")
 
+    async def _handle_image_prompt(self, text: str, image_b64: str, mime_type: str = "image/jpeg"):
+        """Analyze a user-attached image with Gemini Vision (or local Ollama vision when offline) and share context with Live."""
+        import base64
+        try:
+            img_bytes = base64.b64decode(image_b64)
+        except Exception as e:
+            emit("error", text=f"Could not decode attached image: {e}")
+            return
+        prompt = str(text or "").strip() or "Describe and explain what is in this image."
+        self.set_state("thinking")
+
+        def _analyze_sync() -> str:
+            from screen_agent import get_client, generate_screen_vision
+            vision_prompt = (
+                f"The user attached an image and asked: {prompt}\n"
+                "Answer clearly and concisely based directly on what you see in the image. "
+                "Do not reveal or transcribe passwords, API keys, or payment secrets."
+            )
+            try:
+                client = get_client()
+                return str(generate_screen_vision(client, img_bytes, vision_prompt, "Attached Image") or "").strip()
+            except Exception as online_err:
+                try:
+                    from nova_offline_ai import OllamaClient
+                    local_res = OllamaClient().analyze_image_local(
+                        image_bytes=img_bytes,
+                        question=vision_prompt,
+                        require_screen_permission=False,
+                    )
+                    if local_res.get("ok") and local_res.get("message"):
+                        return str(local_res["message"]).strip()
+                except Exception:
+                    pass
+                raise online_err
+
+        try:
+            answer = await asyncio.to_thread(_analyze_sync)
+            if not answer:
+                answer = "I received the image, but could not generate a description."
+            emit("model", text=answer)
+            emit("turn_end", interrupted=False)
+            offline_context.add_turn("user", f"[Attached image] {prompt}")
+            offline_context.add_turn("assistant", answer)
+            if self.voice_output:
+                self._speak_offline_tts(answer)
+            # Also sync a concise visual summary into the live session so follow-up questions remember the image
+            if self.ready.is_set() and self.session is not None:
+                sess = self.session
+                summary_note = (
+                    f"[System context: The user just attached an image and asked '{prompt}'. "
+                    f"You already answered them with this visual analysis: {answer[:800]}. "
+                    "Do not reply to this context note; just remember it for follow-up questions.]"
+                )
+                try:
+                    async with self.send_lock:
+                        await sess.send_client_content(
+                            turns=types.Content(role="user", parts=[types.Part.from_text(text=summary_note)]),
+                            turn_complete=False,
+                        )
+                except Exception:
+                    pass
+        except Exception as e:
+            emit("error", text=f"Could not analyze attached image: {e}")
+        finally:
+            self.set_state(self._rest_state())
+
     async def mic_start(self):
         async with self._mic_lock:
             if self.closing:
@@ -2185,6 +2251,14 @@ class LiveManager:
                             await self.handle_voice_control_async(vc_hit["control"], from_voice=False)
                             continue
                         # Route through text_q so command_loop never blocks permission dialog responses (perm_response) or cancellation
+                        self.text_q.put_nowait(text)
+                elif cmd == "text_with_image":
+                    text = str(msg.get("text") or "").strip()
+                    image_b64 = str(msg.get("image_b64") or "").strip()
+                    mime_type = str(msg.get("mime_type") or "image/jpeg").strip()
+                    if image_b64:
+                        asyncio.create_task(self._handle_image_prompt(text, image_b64, mime_type))
+                    elif text:
                         self.text_q.put_nowait(text)
                 elif cmd == "walkthrough_cmd":
                     w_act = msg.get("action", "status")

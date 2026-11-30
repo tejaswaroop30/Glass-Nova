@@ -9,8 +9,8 @@
 
 > **Website:** https://tejaswaroop30.github.io/Glass-Nova/
 > **Repository:** https://github.com/tejaswaroop30/Glass-Nova
-> **Latest Release (`v1.2.0-beta`):** https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v1.2.0-beta
-> **Direct Windows Download:** [GlassNova-Windows-Source-Launcher.zip](https://github.com/tejaswaroop30/Glass-Nova/releases/download/v1.2.0-beta/GlassNova-Windows-Source-Launcher.zip)
+> **Latest Release (`v1.3.0-beta`):** https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v1.3.0-beta
+> **Direct Windows Download:** [GlassNova-Windows-Source-Launcher.zip](https://github.com/tejaswaroop30/Glass-Nova/releases/download/v1.3.0-beta/GlassNova-Windows-Source-Launcher.zip)
 
 ---
 
@@ -94,7 +94,7 @@ Glass Nova runs as a two-process desktop architecture: a frameless PySide6 glass
 ## Installation & Quick Start
 
 ### Option 1: Beginner Download — ZIP + Guided Installer (No Git Required, Recommended)
-1. Download **[GlassNova-Windows-Source-Launcher.zip](https://github.com/tejaswaroop30/Glass-Nova/releases/download/v1.2.0-beta/GlassNova-Windows-Source-Launcher.zip)** from the [v1.2.0-beta Release](https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v1.2.0-beta) (or click **Code → Download ZIP** on GitHub for the latest `main`).
+1. Download **[GlassNova-Windows-Source-Launcher.zip](https://github.com/tejaswaroop30/Glass-Nova/releases/download/v1.3.0-beta/GlassNova-Windows-Source-Launcher.zip)** from the [v1.3.0-beta Release](https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v1.3.0-beta) (or click **Code → Download ZIP** on GitHub for the latest `main`).
 2. *(Windows 11 Smart App Control tip)* Right-click the downloaded ZIP → **Properties** → check **Unblock** → **Apply → OK**, then right-click → **Extract All…** into a normal folder (e.g., `Desktop\GlassNova`).
 3. Open the extracted folder and double-click **`Install_Nova.bat`** for guided first-time setup (checks Python, creates `.venv`, installs `requirements.txt`, and offers to launch).
 4. After setup, double-click **`Start_Glass_Nova.bat`** anytime to launch Glass Nova cleanly with no console window left open (see `INSTALL.txt` for step-by-step help).

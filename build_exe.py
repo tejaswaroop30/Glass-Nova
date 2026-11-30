@@ -47,6 +47,8 @@ HIDDEN_IMPORTS = [
     "nova_workflows",
     "nova_onboarding",
     "nova_spotlight",
+    "nova_chat_history",
+    "nova_attachments",
     "nova_updater",
     "pc_assistant",
     "comtypes",

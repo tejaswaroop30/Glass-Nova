@@ -24,10 +24,16 @@ from nova_onboarding import (
     detect_local_capabilities, save_gemini_api_key, should_show_onboarding,
 )
 from nova_spotlight import SpotlightBar
+from nova_chat_history import ChatHistoryStore
+from nova_attachments import (
+    PreparedAttachment, build_attachment_prompt, format_attachment_size,
+    prepare_attachment,
+)
 from nova_updater import (
     APP_VERSION, RELEASES_PAGE_URL, UpdateCheckResult, DownloadResult,
-    check_for_updates, download_update_installer, format_size_mb,
-    is_trusted_release_url, launch_verified_installer, open_trusted_release_url,
+    apply_verified_source_zip_update, check_for_updates, download_update_installer,
+    format_size_mb, is_source_zip_asset, is_trusted_release_url,
+    launch_verified_installer, open_trusted_release_url,
 )
 
 from bot import DesktopBot, STATES, cl, ease, glow, gold, hl, lgrad, onyx, pearl, rgrad, st
@@ -75,7 +81,11 @@ class Nova(QMainWindow):
         self.ai_provider = 'Local'
         self.gesture_active = False
         self._active_perm_dialogs = {}
-        self.chat_entries, self._awaiting_reply = [], False                  # one shared transcript for voice + typed chat
+        self.chat_history = ChatHistoryStore()
+        self.chat_entries, self._awaiting_reply = self.chat_history.get_active_entries(), False
+        self._chat_search_query = ''
+        self._pending_attachment: PreparedAttachment | None = None
+        self.setAcceptDrops(True)
         self._chat_timer = QTimer(self, singleShot=True, timeout=self._render_chat)
         self.voice_output = saved_voice_out
         self.mic_on = self.mic_starting = self._stopping = self._fatal_shown = False
@@ -249,6 +259,8 @@ class Nova(QMainWindow):
         QTimer.singleShot(650, self._maybe_auto_start_mic)
 
     def _close_overlays_and_dialogs(self):
+        if hasattr(self, 'chat_history') and self.chat_history is not None:
+            self.chat_history.update_active_entries(getattr(self, 'chat_entries', []), persist=True)
         if hasattr(self, '_chat_timer') and self._chat_timer:
             self._chat_timer.stop()
         if hasattr(self, 'spotlight') and self.spotlight is not None:
@@ -432,7 +444,32 @@ class Nova(QMainWindow):
         self.chat_status_bar.setStyleSheet('font-size:8.5pt;padding:4px 8px;background:rgba(15,35,58,110);border:1px solid rgba(90,190,240,80);border-radius:8px;color:#b8e6ff')
         p.addWidget(self.chat_status_bar)
 
-        self.chatlog = self.textbox(f'Type a message below to chat with {APP_NAME}. Voice transcriptions also appear here.'); p.addWidget(self.chatlog, 1)
+        # Persistent Chat History & Search toolbar
+        hbar = QHBoxLayout(); hbar.setSpacing(6)
+        self.chat_history_combo = QComboBox()
+        self.chat_history_combo.setMinimumWidth(190)
+        self.chat_history_combo.setToolTip('Switch between saved local conversations')
+        self.chat_history_combo.activated.connect(self._on_chat_history_selected)
+        hbar.addWidget(self.chat_history_combo, 1)
+
+        self.chat_search_input = QLineEdit()
+        self.chat_search_input.setPlaceholderText('🔍 Search history…')
+        self.chat_search_input.setMaximumWidth(200)
+        self.chat_search_input.textChanged.connect(self._on_chat_search_changed)
+        hbar.addWidget(self.chat_search_input)
+
+        self.chat_new_btn = self.button('＋  New Chat', self._ui_new_chat)
+        self.chat_new_btn.setToolTip('Start a fresh conversation (keeps current chat saved in History)')
+        hbar.addWidget(self.chat_new_btn)
+
+        self.chat_clear_btn = self.button('🗑  Clear', self._ui_clear_chat_history)
+        self.chat_clear_btn.setToolTip('Clear current chat or all saved history')
+        hbar.addWidget(self.chat_clear_btn)
+        p.addLayout(hbar)
+
+        self.chatlog = self.textbox(f'Type a message below to chat with {APP_NAME}. Voice transcriptions also appear here.')
+        self.chatlog.setAcceptDrops(False)
+        p.addWidget(self.chatlog, 1)
 
         # Quick-access independent voice & spoken-reply controls right above chat input
         qbar = QHBoxLayout(); qbar.setSpacing(8)
@@ -451,11 +488,31 @@ class Nova(QMainWindow):
         qbar.addStretch(1)
         p.addLayout(qbar)
 
+        # Staged drag-and-drop / attached file pill (hidden when empty)
+        self.chat_attach_bar = QFrame()
+        self.chat_attach_bar.setStyleSheet('QFrame{background:rgba(20,52,86,155);border:1px solid rgba(95,205,255,135);border-radius:10px}')
+        ab_lay = QHBoxLayout(self.chat_attach_bar); ab_lay.setContentsMargins(10, 4, 8, 4); ab_lay.setSpacing(8)
+        self.chat_attach_lbl = QLabel('')
+        self.chat_attach_lbl.setStyleSheet('color:#d8f5ff;font-size:9pt;font-weight:600')
+        ab_lay.addWidget(self.chat_attach_lbl, 1)
+        self.chat_attach_clear_btn = self.button('✕', self._clear_pending_attachment)
+        self.chat_attach_clear_btn.setMaximumWidth(32)
+        self.chat_attach_clear_btn.setToolTip('Remove attached file')
+        ab_lay.addWidget(self.chat_attach_clear_btn)
+        self.chat_attach_bar.setVisible(False)
+        p.addWidget(self.chat_attach_bar)
+
         row = QHBoxLayout()
-        self.chat_input = QLineEdit(); self.chat_input.setPlaceholderText(f'Message {APP_NAME}… (or type "stop listening", "mute your voice", "stop speaking")'); self.chat_input.returnPressed.connect(self.send_chat); row.addWidget(self.chat_input, 1)
+        self.attach_button = self.button('📎', self._ui_pick_attachment)
+        self.attach_button.setMaximumWidth(44)
+        self.attach_button.setToolTip('Attach an image, PDF, or text/code file (or drag & drop anywhere onto Nova)')
+        row.addWidget(self.attach_button)
+        self.chat_input = QLineEdit(); self.chat_input.setAcceptDrops(False); self.chat_input.setPlaceholderText(f'Message {APP_NAME}… (or drop a file/image here)'); self.chat_input.returnPressed.connect(self.send_chat); row.addWidget(self.chat_input, 1)
         self.send_button = self.button('Send', self.send_chat, 'primary'); row.addWidget(self.send_button)
         p.addLayout(row); v.addWidget(pnl, 1)
         self._sync_voice_control_ui()
+        self._refresh_chat_history_combo()
+        self._render_chat()
         return w
     def _tasks(self):
         w = QWidget(); v = QVBoxLayout(w); v.setSpacing(14)
@@ -1511,6 +1568,7 @@ class Nova(QMainWindow):
                 self.spotlight.append_reply_chunk(text)
         elif t == 'turn_end':
             self._awaiting_reply = False; self._chat_close('voice'); self._chat_close('model'); self._chat_dirty()
+            self._save_chat_history()
             self._spotlight_turn_active = False
             if hasattr(self, 'spotlight') and self.spotlight is not None:
                 self.spotlight.finish_reply()
@@ -1700,16 +1758,93 @@ class Nova(QMainWindow):
     def _chat_error(self, text):
         self._awaiting_reply = False; self._chat_close('model'); self._chat_close('voice')
         self.chat_entries.append({'role': 'error', 'text': text, 'open': False}); del self.chat_entries[:-300]; self._chat_dirty()
+        self._save_chat_history()
     def _chat_dirty(self):
         if not self._chat_timer.isActive(): self._chat_timer.start(40)
+    def _save_chat_history(self):
+        if hasattr(self, 'chat_history') and self.chat_history is not None:
+            self.chat_history.update_active_entries(self.chat_entries, persist=True)
+            self._refresh_chat_history_combo()
+    def _refresh_chat_history_combo(self):
+        if not hasattr(self, 'chat_history_combo') or self.chat_history_combo is None:
+            return
+        q = getattr(self, '_chat_search_query', '')
+        sessions = self.chat_history.search_sessions(q)
+        active_id = self.chat_history.active_session_id
+        self.chat_history_combo.blockSignals(True)
+        try:
+            self.chat_history_combo.clear()
+            sel_idx = 0
+            for idx, s in enumerate(sessions):
+                count = len(s.get('messages', []))
+                title = s.get('title') or 'New Chat'
+                label = f"💬 {title} ({count})" if count else f"💬 {title}"
+                self.chat_history_combo.addItem(label, s['id'])
+                if s['id'] == active_id:
+                    sel_idx = idx
+            if self.chat_history_combo.count() > 0:
+                self.chat_history_combo.setCurrentIndex(sel_idx)
+        finally:
+            self.chat_history_combo.blockSignals(False)
+    def _on_chat_history_selected(self, idx: int):
+        if idx < 0 or not hasattr(self, 'chat_history_combo'):
+            return
+        sid = self.chat_history_combo.itemData(idx)
+        if not sid or sid == self.chat_history.active_session_id:
+            return
+        self.chat_history.update_active_entries(self.chat_entries, persist=True)
+        self.chat_entries = self.chat_history.select_session(str(sid), persist=True)
+        self._clear_pending_attachment()
+        self._awaiting_reply = False
+        self._render_chat()
+    def _on_chat_search_changed(self, text: str):
+        self._chat_search_query = str(text or '').strip()
+        self._refresh_chat_history_combo()
+        self._render_chat()
+    def _ui_new_chat(self):
+        self.chat_history.update_active_entries(self.chat_entries, persist=True)
+        self.chat_history.create_session(persist=True)
+        self.chat_entries = []
+        self._awaiting_reply = False
+        if hasattr(self, 'chat_search_input') and self.chat_search_input is not None:
+            self.chat_search_input.clear()
+        self._refresh_chat_history_combo()
+        self._render_chat()
+        if hasattr(self, 'chat_input') and self.chat_input is not None:
+            self.chat_input.setFocus()
+    def _ui_clear_chat_history(self):
+        ans = QMessageBox.question(
+            self,
+            'Clear Chat History',
+            'Clear ALL saved conversations?\n\n• Yes — delete all saved chat history\n• No — clear only the current chat',
+            QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        if ans == QMessageBox.Cancel:
+            return
+        if ans == QMessageBox.Yes:
+            self.chat_history.clear_all(persist=True)
+        else:
+            self.chat_history.clear_active_session(persist=True)
+        self.chat_entries = []
+        self._awaiting_reply = False
+        self._refresh_chat_history_combo()
+        self._render_chat()
     def _render_chat(self):
         out = []
+        q = getattr(self, '_chat_search_query', '').lower()
         for e in self.chat_entries:
-            txt = html.escape(e['text'].strip()).replace('\n', '<br>')
-            if not txt: continue
+            raw_txt = e['text'].strip()
+            if not raw_txt:
+                continue
+            if q and q not in raw_txt.lower():
+                continue
+            txt = html.escape(raw_txt).replace('\n', '<br>')
             r = e['role']
             if r == 'error': out.append(f'<span style="color:#ff9aa8">{txt}</span>')
             else: out.append({'you': '<b>You:</b> ', 'voice': '<b>You (voice):</b> ', 'model': f'<b>{APP_NAME}:</b> '}.get(r, '') + txt)
+        if q and not out:
+            out.append(f'<i style="color:#9cb5c6">No messages in this chat matching "{html.escape(q)}".</i>')
         if self._awaiting_reply: out.append(f'<i>{APP_NAME} is thinking…</i>')
         self.chatlog.setHtml(''.join(f'<p style="margin:0 0 8px 0">{o}</p>' for o in out))
         bar = self.chatlog.verticalScrollBar(); bar.setValue(bar.maximum())
@@ -1722,11 +1857,80 @@ class Nova(QMainWindow):
         self._chat_close('voice'); self._chat_close('model')
         self.chat_entries.append({'role': 'you', 'text': msg, 'open': False}); del self.chat_entries[:-300]
         self._awaiting_reply = True; self._chat_dirty(); self.set_orb_state('thinking')
+        self._save_chat_history()
         self.send_cmd(cmd='text', text=msg)
         return True
 
+    def dragEnterEvent(self, event):
+        if event.mimeData() and event.mimeData().hasUrls():
+            for u in event.mimeData().urls():
+                if u.isLocalFile():
+                    event.acceptProposedAction()
+                    return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if event.mimeData() and event.mimeData().hasUrls():
+            for u in event.mimeData().urls():
+                if u.isLocalFile():
+                    self.stage_chat_attachment(u.toLocalFile())
+                    event.acceptProposedAction()
+                    return
+        super().dropEvent(event)
+
+    def _ui_pick_attachment(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            'Attach File or Image to Chat',
+            '',
+            'Supported Files (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.pdf *.txt *.md *.py *.js *.ts *.json *.csv *.html *.css *.log);;All Files (*.*)',
+        )
+        if path:
+            self.stage_chat_attachment(path)
+
+    def stage_chat_attachment(self, file_path: str) -> bool:
+        att = prepare_attachment(file_path)
+        if not att.ok:
+            self._chat_error(att.error or 'Could not attach file.')
+            self.change_page(1)
+            return False
+        self._pending_attachment = att
+        icon = '🖼' if att.kind == 'image' else '📎'
+        if hasattr(self, 'chat_attach_lbl') and self.chat_attach_lbl is not None:
+            self.chat_attach_lbl.setText(f'{icon}  {att.filename} ({format_attachment_size(att.size_bytes)}) — ready to send')
+        if hasattr(self, 'chat_attach_bar') and self.chat_attach_bar is not None:
+            self.chat_attach_bar.setVisible(True)
+        self.change_page(1)
+        if hasattr(self, 'chat_input') and self.chat_input is not None:
+            self.chat_input.setFocus()
+        return True
+
+    def _clear_pending_attachment(self):
+        self._pending_attachment = None
+        if hasattr(self, 'chat_attach_bar') and self.chat_attach_bar is not None:
+            self.chat_attach_bar.setVisible(False)
+        if hasattr(self, 'chat_attach_lbl') and self.chat_attach_lbl is not None:
+            self.chat_attach_lbl.setText('')
+
     def send_chat(self):
         msg = self.chat_input.text().strip()
+        att = getattr(self, '_pending_attachment', None)
+        if att is not None and att.ok:
+            if not self.ensure_backend():
+                return
+            display_txt, backend_txt = build_attachment_prompt(msg, att)
+            self._clear_pending_attachment()
+            self.chat_input.clear()
+            self._chat_close('voice'); self._chat_close('model')
+            self.chat_entries.append({'role': 'you', 'text': display_txt, 'open': False}); del self.chat_entries[:-300]
+            self._awaiting_reply = True; self._chat_dirty(); self.set_orb_state('thinking')
+            self._save_chat_history()
+            if att.kind == 'image':
+                self.send_cmd(cmd='text_with_image', text=backend_txt, image_b64=att.image_b64, mime_type=att.mime_type)
+            else:
+                self.send_cmd(cmd='text', text=backend_txt)
+            self.chat_input.setFocus()
+            return
         if not msg:
             return
         if self.send_text_message(msg):
@@ -2409,14 +2613,24 @@ class Nova(QMainWindow):
             return
 
         fname = Path(dl.file_path).name
-        ans = QMessageBox.question(
-            self,
-            'Install Verified Glass Nova Update',
+        is_zip = is_source_zip_asset(fname)
+        prompt_body = (
+            f'Verified update package ready:\n  {fname}\n  SHA-256: {dl.sha256[:16]}…\n\n'
+            'Glass Nova will safely update its app files and restart automatically.\n'
+            '• Your .env API key, Python .venv, settings, and workflows will be preserved.\n\n'
+            'Apply update and restart Glass Nova now?'
+            if is_zip
+            else
             f'Verified installer ready:\n  {fname}\n  SHA-256: {dl.sha256[:16]}…\n\n'
             'Glass Nova will close cleanly and launch the Windows installer so you can complete the update.\n'
             '• Your settings, API key, and workflows in %APPDATA%\\PC_Complete_Assistant will be preserved.\n'
             '• If Glass Nova does not reopen automatically after installation, launch it from your Start Menu or Desktop shortcut.\n\n'
-            'Close Glass Nova and launch the installer now?',
+            'Close Glass Nova and launch the installer now?'
+        )
+        ans = QMessageBox.question(
+            self,
+            'Install Verified Glass Nova Update',
+            prompt_body,
             QMessageBox.Yes | QMessageBox.No,
         )
         if ans != QMessageBox.Yes:
@@ -2424,8 +2638,13 @@ class Nova(QMainWindow):
 
         self.update_install_btn.setEnabled(False)
         self.update_status_lbl.setStyleSheet('color: #5efaff; font-weight: 600;')
-        self.update_status_lbl.setText('Launching verified Windows installer and closing Glass Nova…')
-        ok, msg = launch_verified_installer(dl)
+        if is_zip:
+            self.update_status_lbl.setText('Stopping backend, applying verified update, and restarting Glass Nova…')
+            self.shutdown_backend()
+            ok, msg = apply_verified_source_zip_update(dl, target_dir=ROOT)
+        else:
+            self.update_status_lbl.setText('Launching verified Windows installer and closing Glass Nova…')
+            ok, msg = launch_verified_installer(dl)
         if not ok:
             self._verified_download = None
             self.update_check_btn.setEnabled(True)

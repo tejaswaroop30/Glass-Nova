@@ -25,9 +25,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 import webbrowser
+import zipfile
 
 
-APP_VERSION = "1.2.0-beta"
+APP_VERSION = "1.3.0-beta"
 GITHUB_OWNER = "tejaswaroop30"
 GITHUB_REPO = "Glass-Nova"
 OFFICIAL_REPO_PREFIX = f"/{GITHUB_OWNER.lower()}/{GITHUB_REPO.lower()}/"
@@ -40,6 +41,8 @@ _TRUSTED_REDIRECT_HOSTS = frozenset({
     "release-assets.githubusercontent.com",
 })
 _INSTALLER_NAME_RE = re.compile(r"^GlassNova-Setup-[0-9A-Za-z._-]+\.exe$")
+_SOURCE_ZIP_NAME_RE = re.compile(r"^GlassNova-Windows-Source-Launcher(?:-[0-9A-Za-z._-]+)?\.zip$")
+_PROTECTED_TOP_ENTRIES = frozenset({".env", ".venv", ".git", "dist", "build", "__pycache__"})
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _BODY_SHA256_RE = re.compile(r"SHA-?256\s*[:=]\s*`?([0-9a-fA-F]{64})`?", re.IGNORECASE)
 _MAX_INSTALLER_BYTES = 512 * 1024 * 1024  # 512 MB hard safety cap
@@ -145,7 +148,7 @@ def is_trusted_release_url(url: str) -> bool:
 
 
 def is_trusted_asset_url(url: str) -> bool:
-    """Validate that a download URL points strictly to an official GlassNova-Setup-*.exe release asset."""
+    """Validate that a download URL points strictly to an official Glass Nova EXE installer or Source ZIP asset."""
     if not is_trusted_release_url(url):
         return False
     parsed = urlparse(url.strip())
@@ -153,7 +156,7 @@ def is_trusted_asset_url(url: str) -> bool:
     if not path.lower().startswith(f"{OFFICIAL_REPO_PREFIX}releases/download/"):
         return False
     filename = path.rsplit("/", 1)[-1]
-    return bool(_INSTALLER_NAME_RE.match(filename))
+    return is_supported_update_asset_name(filename)
 
 
 def is_trusted_redirect_url(url: str) -> bool:
@@ -237,16 +240,32 @@ def _extract_body_sha256(body: str, asset_name: str = "") -> str:
     return unique[0] if len(unique) == 1 else ""
 
 
+def is_source_zip_asset(name: str) -> bool:
+    """Return True if *name* is an official Glass Nova Windows Source+Launcher ZIP asset."""
+    return bool(isinstance(name, str) and _SOURCE_ZIP_NAME_RE.match(name.strip()))
+
+
+def is_supported_update_asset_name(name: str) -> bool:
+    """Return True if *name* is an official Glass Nova EXE installer or Source ZIP asset."""
+    if not isinstance(name, str):
+        return False
+    clean = name.strip()
+    return bool(_INSTALLER_NAME_RE.match(clean) or _SOURCE_ZIP_NAME_RE.match(clean))
+
+
 def _select_installer_asset(payload: dict[str, Any], notes: str) -> tuple[str, int, str, str]:
-    """Find the official Windows installer asset (name, size, download_url, sha256) in a release payload."""
+    """Find the official Windows installer (.exe) or Source+Launcher (.zip) asset in a release payload."""
     assets = payload.get("assets")
     if not isinstance(assets, list):
         return "", 0, "", ""
+    zip_fallback: tuple[str, int, str, str] | None = None
     for item in assets:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "").strip()
-        if not _INSTALLER_NAME_RE.match(name):
+        is_exe = bool(_INSTALLER_NAME_RE.match(name))
+        is_zip = bool(_SOURCE_ZIP_NAME_RE.match(name))
+        if not (is_exe or is_zip):
             continue
         dl_url = str(item.get("browser_download_url") or "").strip()
         if not is_trusted_asset_url(dl_url):
@@ -256,7 +275,12 @@ def _select_installer_asset(payload: dict[str, Any], notes: str) -> tuple[str, i
         except (TypeError, ValueError):
             size = 0
         digest = _normalize_sha256_digest(item.get("digest")) or _extract_body_sha256(notes, asset_name=name)
-        return name, size, dl_url, digest
+        if is_exe:
+            return name, size, dl_url, digest
+        if zip_fallback is None:
+            zip_fallback = (name, size, dl_url, digest)
+    if zip_fallback is not None:
+        return zip_fallback
     return "", 0, "", ""
 
 
@@ -443,7 +467,7 @@ def cleanup_stale_update_files(temp_dir: Optional[Path] = None, keep_path: Optio
         if keep_resolved is not None and child.resolve() == keep_resolved:
             continue
         name = child.name
-        if name.endswith(".part") or _INSTALLER_NAME_RE.match(name):
+        if name.endswith(".part") or is_supported_update_asset_name(name):
             try:
                 child.unlink()
                 removed += 1
@@ -479,13 +503,22 @@ def verify_installer_file(
     if expected_size > 0 and size != expected_size:
         return False, "", f"Incomplete download: expected {expected_size} bytes, got {size} bytes."
 
-    try:
-        with p.open("rb") as f:
-            magic = f.read(2)
-    except OSError as exc:
-        return False, "", f"Could not read downloaded installer: {exc}"
-    if magic != b"MZ":
-        return False, "", "Downloaded file is not a valid Windows executable (missing PE header)."
+    if is_source_zip_asset(p.name):
+        try:
+            with zipfile.ZipFile(p, "r") as zf:
+                names = zf.namelist()
+        except (zipfile.BadZipFile, OSError) as exc:
+            return False, "", f"Downloaded file is not a valid ZIP archive: {exc}"
+        if not names or not any(n.rstrip("/").endswith("ui.py") for n in names):
+            return False, "", "Downloaded ZIP does not contain Glass Nova application files."
+    else:
+        try:
+            with p.open("rb") as f:
+                magic = f.read(2)
+        except OSError as exc:
+            return False, "", f"Could not read downloaded installer: {exc}"
+        if magic != b"MZ":
+            return False, "", "Downloaded file is not a valid Windows executable (missing PE header)."
 
     actual_sha = compute_file_sha256(p)
     expected_norm = _normalize_sha256_digest(expected_sha256)
@@ -523,10 +556,10 @@ def download_update_installer(
     expected_sha = _normalize_sha256_digest(update_result.asset_sha256)
     expected_size = max(0, int(update_result.asset_size or 0))
 
-    if not name or not _INSTALLER_NAME_RE.match(name) or not is_trusted_asset_url(url):
+    if not name or not is_supported_update_asset_name(name) or not is_trusted_asset_url(url):
         return DownloadResult(
             status="error",
-            message="Release does not contain a trusted official Windows installer URL.",
+            message="Release does not contain a trusted official Glass Nova download URL.",
         )
 
     if not expected_sha:
@@ -749,3 +782,150 @@ def launch_verified_installer(
     except Exception as exc:
         return False, f"Could not launch Windows installer: {exc}"
     return True, "Installer launched. Glass Nova will now close so the update can complete."
+
+
+def _safe_zip_member_relpath(raw_name: str) -> Optional[Path]:
+    """Normalize a ZIP member path, stripping a leading GlassNova/ folder and rejecting traversal or protected paths."""
+    norm = str(raw_name or "").replace("\\", "/").strip()
+    if not norm or norm.endswith("/"):
+        return None
+    if norm.startswith("/") or ":" in norm:
+        raise ValueError(f"Unsafe absolute or drive-qualified ZIP path: {raw_name}")
+    parts = [p for p in norm.split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        raise ValueError(f"Unsafe path traversal in ZIP: {raw_name}")
+    if parts[0].lower() == "glassnova":
+        parts = parts[1:]
+    if not parts:
+        return None
+    if parts[0].lower() in _PROTECTED_TOP_ENTRIES:
+        return None
+    return Path(*parts)
+
+
+def _pick_relaunch_python() -> str:
+    exe = Path(sys.executable)
+    if sys.platform == "win32" and exe.name.lower() == "python.exe":
+        pyw = exe.with_name("pythonw.exe")
+        if pyw.is_file():
+            return str(pyw)
+    return str(exe)
+
+
+def apply_verified_source_zip_update(
+    download_result: DownloadResult,
+    target_dir: str | Path,
+    allowed_dir: Optional[Path] = None,
+    relaunch: bool = True,
+    popen_fn: Optional[Callable[..., Any]] = None,
+) -> tuple[bool, str]:
+    """Re-verify a downloaded Source+Launcher ZIP, atomically update app files (preserving .env & .venv), and relaunch."""
+    if not download_result or not download_result.verified or download_result.status != "verified":
+        return False, "Refusing to update: ZIP archive has not passed integrity verification."
+    if not download_result.file_path or not download_result.sha256:
+        return False, "Refusing to update: missing verified ZIP path or SHA-256 digest."
+
+    raw_zip = Path(download_result.file_path)
+    if raw_zip.is_symlink() or raw_zip.parent.is_symlink():
+        return False, "Refusing to extract symlinked update archive."
+    base_dir = Path(allowed_dir).resolve() if allowed_dir else get_update_temp_dir()
+    zip_path = raw_zip.resolve()
+    if zip_path.parent != base_dir or not is_source_zip_asset(zip_path.name):
+        return False, "Update archive path is outside Glass Nova's update directory or has an unexpected name."
+
+    ok, _sha, reason = verify_installer_file(
+        zip_path,
+        expected_sha256=download_result.sha256,
+        expected_size=download_result.size_bytes,
+    )
+    if not ok:
+        return False, f"Pre-install verification failed: {reason}"
+
+    target_root = Path(target_dir).resolve()
+    if not target_root.is_dir() or not (target_root / "ui.py").is_file():
+        return False, "Target folder does not look like a Glass Nova source installation."
+    if (target_root / ".git").exists():
+        return False, "This looks like a Git development folder — use 'git pull' instead of the in-app ZIP updater."
+
+    updated_count = 0
+    skipped_unchanged = 0
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            entries: list[tuple[zipfile.ZipInfo, Path]] = []
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                # Reject symlink entries inside ZIP archives
+                unix_mode = (info.external_attr >> 16) & 0o170000
+                if unix_mode == 0o120000:
+                    return False, f"Refusing to extract symlink entry from ZIP: {info.filename}"
+                rel = _safe_zip_member_relpath(info.filename)
+                if rel is None:
+                    continue
+                dest = (target_root / rel).resolve()
+                if not dest.is_relative_to(target_root):
+                    return False, f"Blocked ZIP path escape: {info.filename}"
+                entries.append((info, dest))
+
+            if not any(dest.name == "ui.py" and dest.parent == target_root for _, dest in entries):
+                return False, "Update ZIP is missing ui.py; aborting without modifying files."
+
+            for info, dest in entries:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                # Skip rewriting identical files (avoids touching locked/large models like hand_landmarker.task)
+                if dest.is_file() and dest.stat().st_size == info.file_size:
+                    h_zip = hashlib.sha256()
+                    with zf.open(info, "r") as src_chk:
+                        for chunk in iter(lambda: src_chk.read(65536), b""):
+                            h_zip.update(chunk)
+                    if compute_file_sha256(dest) == h_zip.hexdigest().upper():
+                        skipped_unchanged += 1
+                        continue
+                tmp_dest = dest.with_name(f"{dest.name}.nova_upd.tmp")
+                try:
+                    with zf.open(info, "r") as src_f, tmp_dest.open("wb") as out_f:
+                        while True:
+                            chunk = src_f.read(65536)
+                            if not chunk:
+                                break
+                            out_f.write(chunk)
+                    os.replace(tmp_dest, dest)
+                    updated_count += 1
+                except Exception:
+                    try:
+                        if tmp_dest.exists():
+                            tmp_dest.unlink()
+                    except OSError:
+                        pass
+                    raise
+    except Exception as exc:
+        return False, f"Failed to apply ZIP update: {exc}"
+
+    if relaunch:
+        py_exe = _pick_relaunch_python()
+        ui_script = str(target_root / "ui.py")
+        relaunch_code = (
+            "import ctypes, subprocess, sys, time\n"
+            "pid = int(sys.argv[4])\n"
+            "if sys.platform == 'win32':\n"
+            "    h = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)\n"
+            "    if h:\n"
+            "        ctypes.windll.kernel32.WaitForSingleObject(h, 10000)\n"
+            "        ctypes.windll.kernel32.CloseHandle(h)\n"
+            "time.sleep(0.35)\n"
+            "subprocess.Popen([sys.argv[1], sys.argv[2]], cwd=sys.argv[3], close_fds=True)\n"
+        )
+        args = [py_exe, "-c", relaunch_code, py_exe, ui_script, str(target_root), str(os.getpid())]
+        launcher = popen_fn or subprocess.Popen
+        kwargs: dict[str, Any] = {"shell": False, "cwd": str(target_root)}
+        if sys.platform == "win32" and popen_fn is None:
+            kwargs["creationflags"] = (
+                getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
+        try:
+            launcher(args, **kwargs)
+        except Exception as exc:
+            return True, f"Updated {updated_count} files, but auto-restart failed ({exc}). Please reopen Glass Nova."
+
+    return True, f"Updated {updated_count} files ({skipped_unchanged} unchanged; .env & .venv preserved). Glass Nova will now restart."

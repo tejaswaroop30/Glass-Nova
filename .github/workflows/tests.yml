@@ -46,6 +46,8 @@ jobs:
           python -B test_installer_and_updater.py -v
           python -B test_onboarding.py -v
           python -B test_spotlight.py -v
+          python -B test_chat_history.py -v
+          python -B test_attachments.py -v
 
       - name: Run Glass Nova integration tests
         env:

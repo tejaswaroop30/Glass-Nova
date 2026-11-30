@@ -1014,6 +1014,117 @@ class ReviewHardeningTests(unittest.TestCase):
         res_both = parse_github_release_payload(payload_both, current_version="1.1.0-beta")
         self.assertEqual(res_both.asset_sha256, exe_hash)
 
+    def test_source_zip_release_selection_verification_and_safe_apply(self):
+        import hashlib
+        import zipfile
+        from nova_updater import (
+            DownloadResult,
+            apply_verified_source_zip_update,
+            is_source_zip_asset,
+            verify_installer_file,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            upd_dir = root / "updates"
+            upd_dir.mkdir()
+            app_dir = root / "GlassNova"
+            app_dir.mkdir()
+            (app_dir / "ui.py").write_text("# old ui", encoding="utf-8")
+            (app_dir / ".env").write_text("GEMINI_API_KEY=keep_my_secret\n", encoding="utf-8")
+            (app_dir / ".venv").mkdir()
+            (app_dir / ".venv" / "marker.txt").write_text("keep_venv", encoding="utf-8")
+
+            zip_path = upd_dir / "GlassNova-Windows-Source-Launcher.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("GlassNova/ui.py", "# new ui v1.3.0")
+                zf.writestr("GlassNova/nova_new.py", "VERSION = '1.3.0'")
+                zf.writestr("GlassNova/.env", "GEMINI_API_KEY=SHOULD_NOT_OVERWRITE")
+
+            zip_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest().upper()
+            zip_size = zip_path.stat().st_size
+
+            # 1. Payload with only Source ZIP selects it and extracts SHA-256 from release notes
+            payload = {
+                "tag_name": "v1.3.0-beta",
+                "html_url": "https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v1.3.0-beta",
+                "body": f"- `GlassNova-Windows-Source-Launcher.zip` SHA-256: `{zip_sha}`\n",
+                "assets": [{
+                    "name": "GlassNova-Windows-Source-Launcher.zip",
+                    "size": zip_size,
+                    "browser_download_url": "https://github.com/tejaswaroop30/Glass-Nova/releases/download/v1.3.0-beta/GlassNova-Windows-Source-Launcher.zip",
+                }],
+            }
+            res = parse_github_release_payload(payload, current_version="1.2.0-beta")
+            self.assertTrue(res.has_downloadable_installer)
+            self.assertTrue(is_source_zip_asset(res.asset_name))
+            self.assertEqual(res.asset_sha256, zip_sha)
+
+            # 2. Verify ZIP passes integrity check
+            ok, sha, _ = verify_installer_file(zip_path, expected_sha256=zip_sha, expected_size=zip_size)
+            self.assertTrue(ok)
+            self.assertEqual(sha, zip_sha)
+
+            # 3. Apply verified ZIP atomically, preserving .env & .venv, and trigger relaunch with shell=False
+            dl = DownloadResult(
+                status="verified",
+                file_path=str(zip_path),
+                sha256=zip_sha,
+                size_bytes=zip_size,
+                verified=True,
+            )
+            launched = []
+            ok_apply, msg = apply_verified_source_zip_update(
+                dl,
+                target_dir=app_dir,
+                allowed_dir=upd_dir,
+                relaunch=True,
+                popen_fn=lambda args, **kw: launched.append((args, kw)),
+            )
+            self.assertTrue(ok_apply, msg)
+            self.assertEqual((app_dir / "ui.py").read_text(encoding="utf-8"), "# new ui v1.3.0")
+            self.assertEqual((app_dir / "nova_new.py").read_text(encoding="utf-8"), "VERSION = '1.3.0'")
+            self.assertEqual((app_dir / ".env").read_text(encoding="utf-8"), "GEMINI_API_KEY=keep_my_secret\n")
+            self.assertEqual((app_dir / ".venv" / "marker.txt").read_text(encoding="utf-8"), "keep_venv")
+            self.assertEqual(len(launched), 1)
+            self.assertFalse(launched[0][1].get("shell", True))
+            # Verify relaunch script compiles cleanly as valid Python
+            compile(launched[0][0][2], "<relaunch>", "exec")
+
+            # 4. Reject Zip-Slip traversal archive
+            evil_zip = upd_dir / "GlassNova-Windows-Source-Launcher-evil.zip"
+            with zipfile.ZipFile(evil_zip, "w") as zf:
+                zf.writestr("GlassNova/ui.py", "# ok")
+                zf.writestr("../escaped.txt", "pwned")
+            evil_sha = hashlib.sha256(evil_zip.read_bytes()).hexdigest().upper()
+            dl_evil = DownloadResult(
+                status="verified",
+                file_path=str(evil_zip),
+                sha256=evil_sha,
+                size_bytes=evil_zip.stat().st_size,
+                verified=True,
+            )
+            ok_evil, msg_evil = apply_verified_source_zip_update(
+                dl_evil,
+                target_dir=app_dir,
+                allowed_dir=upd_dir,
+                relaunch=False,
+            )
+            self.assertFalse(ok_evil)
+            self.assertIn("traversal", msg_evil.lower())
+            self.assertFalse((root / "escaped.txt").exists())
+
+            # 5. Refuse overwriting a Git development checkout
+            (app_dir / ".git").mkdir()
+            ok_git, msg_git = apply_verified_source_zip_update(
+                dl,
+                target_dir=app_dir,
+                allowed_dir=upd_dir,
+                relaunch=False,
+            )
+            self.assertFalse(ok_git)
+            self.assertIn("git", msg_git.lower())
+
 
 if __name__ == "__main__":
     unittest.main()
