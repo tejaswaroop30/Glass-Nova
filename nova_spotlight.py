@@ -479,6 +479,146 @@ class SpotlightBar(QWidget):
         self._shortcut_label = str(label or "Alt + Space")
         self.shortcut_lbl.setText(self._shortcut_label)
 
+    def apply_theme(self, theme_key: str = "cyan"):
+        try:
+            from ui_theme import get_theme
+            t = get_theme(theme_key)
+        except Exception:
+            return
+        r, g, b = t["acc_rgb"]
+        if t["light"]:
+            card_bg = "rgba(250, 253, 255, 246)"
+            reply_bg = "rgba(241, 246, 252, 240)"
+            icon_bg = "rgba(226, 238, 250, 235)"
+            txt = "#0f172a"
+            muted = "#475569"
+            clip_bg = "rgba(232, 243, 254, 240)"
+        else:
+            rt = t["root_top"]
+            card_bg = f"rgba({rt[0]}, {rt[1]}, {rt[2]}, 242)"
+            rb = t["root_bot"]
+            reply_bg = f"rgba({rb[0]}, {rb[1]}, {rb[2]}, 220)"
+            icon_bg = f"rgba({min(255, rt[0]+14)}, {min(255, rt[1]+20)}, {min(255, rt[2]+30)}, 205)"
+            txt = t["text"]
+            muted = t["muted"]
+            clip_bg = f"rgba({min(255, rt[0]+8)}, {min(255, rt[1]+14)}, {min(255, rt[2]+24)}, 220)"
+        css = f"""
+QFrame#spotlightCard {{
+    background: {card_bg};
+    border: 1.5px solid {t['acc']};
+    border-radius: 18px;
+}}
+QLineEdit#spotlightInput {{
+    background: transparent;
+    border: none;
+    color: {txt};
+    font-size: 12.5pt;
+    font-weight: 500;
+    padding: 6px 4px;
+    selection-background-color: rgba({r}, {g}, {b}, 130);
+}}
+QPushButton#spotIconBtn {{
+    background: {icon_bg};
+    border: 1px solid rgba({r}, {g}, {b}, 125);
+    border-radius: 10px;
+    color: {txt};
+    font-size: 11pt;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 6px;
+}}
+QPushButton#spotIconBtn:hover {{
+    border: 1.5px solid {t['acc']};
+    background: rgba({r}, {g}, {b}, 65);
+}}
+QPushButton#spotIconBtn[active="true"] {{
+    background: rgba(24, 155, 118, 220);
+    border: 1px solid #68ffcb;
+    color: #ffffff;
+}}
+QPushButton#spotSendBtn {{
+    background: {t['primary_bg']};
+    border: none;
+    border-radius: 10px;
+    color: {t['primary_txt']};
+    font-size: 11pt;
+    font-weight: 700;
+    min-width: 42px;
+    min-height: 36px;
+    padding: 0 10px;
+}}
+QPushButton#spotSendBtn:hover {{
+    background: {t['primary_hover']};
+}}
+QPushButton#spotLinkBtn {{
+    background: transparent;
+    border: 1px solid rgba({r}, {g}, {b}, 105);
+    border-radius: 8px;
+    color: {txt};
+    font-size: 8.5pt;
+    font-weight: 600;
+    padding: 3px 9px;
+}}
+QPushButton#spotLinkBtn:hover {{
+    background: rgba({r}, {g}, {b}, 55);
+    border-color: {t['acc']};
+}}
+QPushButton#spotDangerBtn {{
+    background: transparent;
+    border: 1px solid rgba(255, 110, 125, 115);
+    border-radius: 8px;
+    color: #fb7185;
+    font-size: 8.5pt;
+    font-weight: 600;
+    padding: 3px 9px;
+}}
+QPushButton#spotDangerBtn:hover {{
+    background: rgba(195, 42, 60, 195);
+    border-color: #ff8090;
+    color: #ffffff;
+}}
+QLabel#spotMeta {{
+    color: {muted};
+    font-size: 8.5pt;
+    font-weight: 600;
+}}
+QLabel#spotHint {{
+    color: {muted};
+    font-size: 8pt;
+    padding: 2px 7px;
+    background: {icon_bg};
+    border: 1px solid rgba({r}, {g}, {b}, 95);
+    border-radius: 6px;
+}}
+QTextBrowser#spotReply {{
+    background: {reply_bg};
+    border: 1px solid rgba({r}, {g}, {b}, 115);
+    border-radius: 12px;
+    color: {txt};
+    font-size: 10pt;
+    padding: 8px 10px;
+}}
+QFrame#spotClipBar {{
+    background: {clip_bg};
+    border: 1px solid rgba({r}, {g}, {b}, 135);
+    border-radius: 12px;
+}}
+QPushButton#spotClipActionBtn {{
+    background: {icon_bg};
+    border: 1px solid rgba({r}, {g}, {b}, 130);
+    border-radius: 9px;
+    color: {txt};
+    font-size: 8.8pt;
+    font-weight: 600;
+    padding: 4px 10px;
+}}
+QPushButton#spotClipActionBtn:hover {{
+    background: rgba({r}, {g}, {b}, 70);
+    border-color: {t['acc']};
+}}
+"""
+        self.setStyleSheet(css)
+
     def set_status(
         self,
         ai_mode: str = "hybrid",

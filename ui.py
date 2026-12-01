@@ -51,8 +51,9 @@ from ui_dialogs import (
     WorkflowTemplatesDialog, WorkflowDebuggerDialog,
 )
 from ui_theme import (
-    APP_NAME, BOT_NAMES, GlassRoot, MENU_CSS, NavPill, ORB, OrbWidget, ROOT,
-    STYLE, WakeSignal, _make_tray_icon, apply_backdrop, is_run_at_startup,
+    APP_NAME, BOT_NAMES, GlassRoot, HoverGlowFilter, MENU_CSS, NavPill, ORB, OrbWidget, ROOT,
+    STYLE, THEME_ORDER, THEMES, ToggleSwitch, WakeSignal, _make_tray_icon,
+    apply_backdrop, build_theme_stylesheet, get_theme, is_run_at_startup,
     set_run_at_startup,
 )
 
@@ -88,6 +89,12 @@ class Nova(QMainWindow):
         saved_ai_mode = str(self.settings.value('ai_mode', 'hybrid')).strip().lower()
         self.ai_mode = saved_ai_mode if saved_ai_mode in ('offline', 'hybrid', 'online') else 'hybrid'
         self.auto_start_mic = str(self.settings.value('auto_start_mic', 'false')).strip().lower() == 'true'
+        saved_theme = str(self.settings.value('ui_theme', 'cyan')).strip().lower()
+        self.theme_key = saved_theme if saved_theme in THEMES else 'cyan'
+        self._theme_buttons = {}
+        self._theme_toggles = []
+        self._hover_glows = []
+        self._setting_switches = {}
         self.ai_provider = 'Local'
         self.gesture_active = False
         self._active_perm_dialogs = {}
@@ -135,7 +142,7 @@ class Nova(QMainWindow):
         self.root = GlassRoot(); self.root.set_tint(self.tint); self.setCentralWidget(self.root)
         self.lay = QVBoxLayout(self.root); self.lay.setContentsMargins(32, 26, 32, 32); self.lay.setSpacing(10)
         tb = QHBoxLayout(); tb.setContentsMargins(8, 2, 2, 0); tb.setSpacing(8)
-        mark = QLabel(f'◉  {APP_NAME.upper()}'); mark.setStyleSheet('font-weight:700;color:#b7f4ff'); tb.addWidget(mark)
+        self.top_brand_lbl = QLabel(f'◉  {APP_NAME.upper()}'); self.top_brand_lbl.setStyleSheet('font-weight:700;color:#b7f4ff'); tb.addWidget(self.top_brand_lbl)
         self.wake_badge = QLabel('👂 Wake Word: Active (Local)')
         self.wake_badge.setStyleSheet('padding:3px 10px;background:rgba(30,120,180,90);border:1px solid rgba(80,210,255,140);border-radius:10px;font-size:9pt;font-weight:600;color:#a5f1ff')
         self.wake_badge.setToolTip('Local offline wake-word monitoring status (separate from conversational microphone listening)')
@@ -188,7 +195,7 @@ class Nova(QMainWindow):
         title = QLabel('Your personal AI workspace'); title.setObjectName('heading'); top.addWidget(title); top.addStretch()
         self.voice_btn = self.button('▶  Start voice assistant', self.toggle_voice, 'primary'); top.addWidget(self.voice_btn); right.addLayout(top)
         for pg in (self._overview(), self._chat(), self._tasks(), self._tools(), self._settings()): self.stack.addWidget(pg)
-        right.addWidget(self.stack, 1); self.change_page(0); self.setStyleSheet(STYLE)
+        right.addWidget(self.stack, 1); self.change_page(0); self.apply_ui_theme(self.theme_key, persist=False)
         self.grip = QSizeGrip(self.root); self.grip.setFixedSize(16, 16); self._glass_text()
         self.pill = NavPill(side); self.pill.lower(); self.pill.hide(); curve = QEasingCurve(QEasingCurve.OutBack); curve.setOvershoot(1.1)
         self.pill_anim = QPropertyAnimation(self.pill, b'geometry', self); self.pill_anim.setDuration(430); self.pill_anim.setEasingCurve(curve)
@@ -242,6 +249,7 @@ class Nova(QMainWindow):
         self._spotlight_hotkey_label = 'Alt + Space'
         self._spotlight_turn_active = False
         self.spotlight = SpotlightBar(shortcut_label=self._spotlight_hotkey_label)
+        self.spotlight.apply_theme(self.theme_key)
         self.spotlight.submitted.connect(self._on_spotlight_submitted)
         self.spotlight.mic_toggled.connect(self.toggle_voice)
         self.spotlight.spoken_reply_toggled.connect(self.toggle_voice_output)
@@ -315,6 +323,7 @@ class Nova(QMainWindow):
             self.auto_mic_btn.setText(
                 f"🎙  Auto-Start Mic on Launch: {'On' if self.auto_start_mic else 'Off'}"
             )
+        self._sync_setting_switch('auto_mic', self.auto_start_mic)
 
     def toggle_auto_start_mic(self):
         self.auto_start_mic = not self.auto_start_mic
@@ -410,8 +419,7 @@ class Nova(QMainWindow):
                 self.orb.show()
             else:
                 self.orb.hide()
-            if hasattr(self, 'orb_check'):
-                self.orb_check.setText('Disable floating bot' if self.orb.isVisible() else 'Enable floating bot')
+            self._sync_setting_switch('orb', self.orb.isVisible())
         self.append_log('[Setup] Onboarding preferences applied.')
 
     # -- builders
@@ -419,6 +427,11 @@ class Nova(QMainWindow):
         b = QPushButton(text); b.clicked.connect(fn)
         if name: b.setObjectName(name)
         if name != 'ctl': b.setMinimumHeight(34)
+        if name not in ('nav', 'ctl'):
+            gf = HoverGlowFilter(b, getattr(self, 'theme_key', 'cyan'), primary=(name == 'primary'))
+            b._glow_filter = gf
+            if hasattr(self, '_hover_glows'):
+                self._hover_glows.append(gf)
         return b
     def textbox(self, ph):
         t = QTextEdit(); t.setReadOnly(True); t.setPlaceholderText(ph); return t
@@ -840,19 +853,34 @@ class Nova(QMainWindow):
             self._refresh_tasks_and_memory()
     def _tools(self):
         w = QWidget(); v = QVBoxLayout(w); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(10)
-        grid = QGridLayout(); grid.setHorizontalSpacing(10); grid.setVerticalSpacing(7)
-        for i, (label, kind) in enumerate((('🎯 Point at Screen', 'point_screen'), ('🖐 Toggle Hand Gesture Mouse', 'gesture'), ('Open Calculator', 'calc'), ('Open Notepad', 'notepad'), ('Open File Explorer', 'explorer'), ('Open Downloads', 'downloads'), ('Search Web', 'web'), ('System Status', 'status'))):
-            b = self.button(label, lambda _=False, k=kind: self.quick_action(k)); grid.addWidget(b, i // 2, i % 2)
-        p, pv = self.panel('Computer tools & Point at Screen', 'Quick actions run only when clicked. Point at Screen captures only your user-selected rectangle after permission approval.'); pv.addLayout(grid)
-        pt_row = QHBoxLayout()
+        grid = QGridLayout(); grid.setHorizontalSpacing(8); grid.setVerticalSpacing(8)
+        quick_items = (
+            ('🎯  Point at Screen', 'point_screen'),
+            ('🖐  Hand Gesture', 'gesture'),
+            ('🧮  Calculator', 'calc'),
+            ('📝  Notepad', 'notepad'),
+            ('📁  File Explorer', 'explorer'),
+            ('⬇  Downloads', 'downloads'),
+            ('🌐  Search Web', 'web'),
+            ('📊  System Status', 'status'),
+        )
+        for i, (label, kind) in enumerate(quick_items):
+            b = self.button(label, lambda _=False, k=kind: self.quick_action(k))
+            b.setStyleSheet('text-align:center;padding:8px 10px;font-weight:600;')
+            grid.addWidget(b, i // 4, i % 4)
+        p, pv = self.panel('Computer Tools & Point at Screen')
+        pv.addLayout(grid)
+        pt_row = QHBoxLayout(); pt_row.setSpacing(8)
         self.point_question_input = QLineEdit()
-        self.point_question_input.setPlaceholderText('Question for Point at Screen (e.g. "What does this error dialog mean?")…')
+        self.point_question_input.setPlaceholderText('Question for Point at Screen (e.g., "What does this error mean?")...')
         self.point_question_input.returnPressed.connect(self.start_screen_pointing_ui)
         pt_row.addWidget(self.point_question_input, 1)
-        pt_row.addWidget(self.button('🎯  Select Region & Explain', self.start_screen_pointing_ui, 'primary'))
+        pt_btn = self.button('🎯  Select Region & Explain', self.start_screen_pointing_ui, 'primary')
+        pt_btn.setStyleSheet('text-align:center;padding:8px 14px;')
+        pt_row.addWidget(pt_btn)
         pv.addLayout(pt_row)
         self.point_result_view = self.textbox('Point at Screen explanation will appear here. Guidance only — Nova never clicks or types during screen pointing.')
-        self.point_result_view.setMinimumHeight(46)
+        self.point_result_view.setMinimumHeight(44)
         self.point_result_view.setMaximumHeight(64)
         pv.addWidget(self.point_result_view)
         v.addWidget(p)
@@ -860,47 +888,62 @@ class Nova(QMainWindow):
         bottom_row = QHBoxLayout(); bottom_row.setSpacing(10)
 
         # Guided Walkthroughs compact panel
-        wt_p, wt_v = self.panel('Guided Walkthroughs', 'Step-by-step visual guidance (Next / Back / Pause / Stop). Nova highlights UI targets without clicking or typing.')
-        wt_top = QHBoxLayout()
+        wt_p, wt_v = self.panel('🧭  Guided Walkthroughs', 'Step-by-step on-screen visual highlights.')
+        wt_top = QHBoxLayout(); wt_top.setSpacing(8)
         self.walkthrough_goal_input = QLineEdit()
-        self.walkthrough_goal_input.setPlaceholderText('Ask "Show me how to…" (e.g. change Windows display scale)…')
+        self.walkthrough_goal_input.setPlaceholderText('Ask "Show me how to..."')
         self.walkthrough_goal_input.returnPressed.connect(self._ui_start_walkthrough)
         wt_top.addWidget(self.walkthrough_goal_input, 1)
-        wt_top.addWidget(self.button('▶  Guide Me', self._ui_start_walkthrough, 'primary'))
+        gm_btn = self.button('▶  Guide Me', self._ui_start_walkthrough, 'primary')
+        gm_btn.setStyleSheet('text-align:center;padding:8px 14px;')
+        wt_top.addWidget(gm_btn)
         wt_v.addLayout(wt_top)
         self.walkthrough_view = self.textbox('No active walkthrough. Enter a topic above or ask Nova "show me how to do this".')
-        self.walkthrough_view.setMinimumHeight(54)
-        self.walkthrough_view.setMaximumHeight(82)
-        wt_v.addWidget(self.walkthrough_view)
-        wt_btns = QHBoxLayout()
-        wt_btns.addWidget(self.button('◀  Back', lambda: self._ui_walkthrough_nav('back')))
-        wt_btns.addWidget(self.button('⏸  Pause / Resume', self._ui_walkthrough_toggle_pause))
-        wt_btns.addWidget(self.button('▶  Next', lambda: self._ui_walkthrough_nav('next'), 'primary'))
-        wt_btns.addWidget(self.button('■  Stop', lambda: self._ui_walkthrough_nav('stop')))
+        self.walkthrough_view.setMinimumHeight(60)
+        wt_v.addWidget(self.walkthrough_view, 1)
+        wt_btns = QHBoxLayout(); wt_btns.setSpacing(6)
+        for lbl, fn, nm in (
+            ('◀  Back', lambda: self._ui_walkthrough_nav('back'), None),
+            ('⏸  Pause', self._ui_walkthrough_toggle_pause, None),
+            ('▶  Next', lambda: self._ui_walkthrough_nav('next'), 'primary'),
+            ('■  Stop', lambda: self._ui_walkthrough_nav('stop'), None),
+        ):
+            b = self.button(lbl, fn, nm)
+            b.setStyleSheet('text-align:center;padding:7px 10px;')
+            wt_btns.addWidget(b, 1)
         wt_v.addLayout(wt_btns)
         bottom_row.addWidget(wt_p, 1)
 
         # Reusable Semantic Workflows compact panel
-        wf_p, wf_v = self.panel('Reusable Workflows', 'Record approved semantic actions (no raw keys or secrets). Review, edit, delete, or replay with per-step approval.')
+        wf_p, wf_v = self.panel('⚙  Reusable Workflows', 'Record & replay routines with per-step approval.')
         self.workflow_view = self.textbox('No saved workflows yet. Start recording or refresh.')
-        self.workflow_view.setMinimumHeight(54)
-        self.workflow_view.setMaximumHeight(82)
-        wf_v.addWidget(self.workflow_view)
-        wf_btns1 = QHBoxLayout()
-        self.wf_rec_btn = self.button('●  Start Recording', self._ui_toggle_workflow_recording, 'primary')
-        wf_btns1.addWidget(self.wf_rec_btn)
-        wf_btns1.addWidget(self.button('▶  Replay Workflow', self._ui_replay_workflow))
-        wf_btns1.addWidget(self.button('■  Cancel Replay', self._ui_cancel_workflow_replay))
+        self.workflow_view.setMinimumHeight(60)
+        wf_v.addWidget(self.workflow_view, 1)
+        wf_btns1 = QHBoxLayout(); wf_btns1.setSpacing(6)
+        self.wf_rec_btn = self.button('●  Record', self._ui_toggle_workflow_recording, 'primary')
+        self.wf_rec_btn.setStyleSheet('text-align:center;padding:7px 10px;')
+        wf_btns1.addWidget(self.wf_rec_btn, 1)
+        for lbl, fn in (('▶  Replay', self._ui_replay_workflow), ('■  Cancel', self._ui_cancel_workflow_replay)):
+            b = self.button(lbl, fn)
+            b.setStyleSheet('text-align:center;padding:7px 10px;')
+            wf_btns1.addWidget(b, 1)
         wf_v.addLayout(wf_btns1)
-        wf_btns2 = QHBoxLayout()
-        wf_btns2.addWidget(self.button('✎  Review / Edit', self._ui_edit_workflow))
-        wf_btns2.addWidget(self.button('🗑  Delete', self._ui_delete_workflow))
-        wf_btns2.addWidget(self.button('↻  Refresh', self._ui_refresh_workflows))
+        wf_btns2 = QHBoxLayout(); wf_btns2.setSpacing(6)
+        for lbl, fn in (
+            ('✏  Edit', self._ui_edit_workflow),
+            ('📦  Templates', self._ui_open_workflow_templates),
+            ('🪲  Dry-Run', self._ui_debug_workflow),
+        ):
+            b = self.button(lbl, fn)
+            b.setStyleSheet('text-align:center;padding:7px 10px;')
+            wf_btns2.addWidget(b, 1)
+        for tip, lbl, fn in (('Delete selected workflow', '🗑', self._ui_delete_workflow), ('Refresh workflows', '↻', self._ui_refresh_workflows)):
+            b = self.button(lbl, fn)
+            b.setToolTip(tip)
+            b.setFixedWidth(36)
+            b.setStyleSheet('text-align:center;padding:7px 0;')
+            wf_btns2.addWidget(b)
         wf_v.addLayout(wf_btns2)
-        wf_btns3 = QHBoxLayout(); wf_btns3.setSpacing(6)
-        wf_btns3.addWidget(self.button('✦  Templates', self._ui_open_workflow_templates))
-        wf_btns3.addWidget(self.button('🪲  Debug / Dry-Run', self._ui_debug_workflow))
-        wf_v.addLayout(wf_btns3)
         bottom_row.addWidget(wf_p, 1)
 
         v.addLayout(bottom_row, 1)
@@ -915,29 +958,74 @@ class Nova(QMainWindow):
         p, pv = self.panel('Settings', 'Configure your Gemini API key via the Setup Wizard or local .env file; never paste it into chat.')
         self.onboarding_btn = self.button('✨  Run Quick Setup Wizard', self.open_onboarding_wizard, 'primary')
         pv.addWidget(self.onboarding_btn)
-        self.spotlight_btn = self.button('⚡  Open Quick-Ask Spotlight (Alt + Space)', self.toggle_spotlight)
-        pv.addWidget(self.spotlight_btn)
+
+        # 6 Curated Live Glass Themes (Cyan, Violet, Rose, Amber, White, Black)
+        theme_box, theme_v = self.panel('Glass Nova Theme', 'Switch accent & light/dark glass style instantly.')
+        theme_row = QHBoxLayout(); theme_row.setSpacing(6)
+        self._theme_buttons = {}
+        for tkey in THEME_ORDER:
+            lbl = THEMES[tkey]['label']
+            tb = self.button(lbl, lambda _=False, k=tkey: self.apply_ui_theme(k, persist=True))
+            tb.setStyleSheet('text-align:center;padding:6px 8px;')
+            theme_row.addWidget(tb)
+            self._theme_buttons[tkey] = tb
+        theme_v.addLayout(theme_row)
+        pv.addWidget(theme_box)
+
+        quick_row = QHBoxLayout(); quick_row.setSpacing(8)
+        self.spotlight_btn = self.button('⚡  Quick-Ask Spotlight (Alt + Space)', self.toggle_spotlight)
         self.clipboard_ai_btn = self.button('📋  Smart Clipboard AI (Alt + Shift + C)', self.open_smart_clipboard_ai)
-        pv.addWidget(self.clipboard_ai_btn)
-        self.orb_check = self.button(
-            'Disable floating bot' if self.orb.isVisible() else 'Enable floating bot',
-            self.toggle_orb)
-        pv.addWidget(self.orb_check)
-        self.gesture_btn = self.button('', self.toggle_hand_gesture); pv.addWidget(self.gesture_btn); self._update_gesture_ui()
-        self.bot_btn = self.button('', self.choose_bot); pv.addWidget(self.bot_btn); self._bot_text()
-        self.voice_out_btn = self.button('', self.toggle_voice_output); pv.addWidget(self.voice_out_btn); self._voice_out_text()
+        quick_row.addWidget(self.spotlight_btn, 1)
+        quick_row.addWidget(self.clipboard_ai_btn, 1)
+        pv.addLayout(quick_row)
 
-        # Wake word toggle
-        self.wake_btn = self.button('', self.toggle_wake_word); pv.addWidget(self.wake_btn); self._update_wake_btn_text()
+        def _card_toggle_row(parent_layout, label_text, key, checked, on_toggle):
+            row = QHBoxLayout(); row.setContentsMargins(0, 4, 0, 4); row.setSpacing(10)
+            lbl = QLabel(label_text)
+            lbl.setStyleSheet('font-size:10.5pt;font-weight:500;')
+            sw = ToggleSwitch(checked=checked, theme_key=self.theme_key)
+            sw.toggled.connect(lambda _v: on_toggle())
+            self._theme_toggles.append(sw)
+            self._setting_switches[key] = sw
+            row.addWidget(lbl, 1)
+            row.addWidget(sw)
+            parent_layout.addLayout(row)
 
-        # Auto-start microphone on launch toggle (opt-in)
-        self.auto_mic_btn = self.button('', self.toggle_auto_start_mic); pv.addWidget(self.auto_mic_btn); self._update_auto_mic_btn_text()
+        cards_row = QHBoxLayout(); cards_row.setSpacing(12)
 
-        # Start with Windows toggle
-        self.startup_btn = self.button('', self.toggle_startup); pv.addWidget(self.startup_btn); self._update_startup_btn_text()
+        vc_card, vc_v = self.panel('🎙  Voice & Companion')
+        vc_v.setSpacing(8)
+        _card_toggle_row(vc_v, 'Auto-Start Mic on Launch', 'auto_mic', self.auto_start_mic, self.toggle_auto_start_mic)
+        _card_toggle_row(vc_v, 'Wake Word ("Hey Nova")', 'wake', self.wake_enabled, self.toggle_wake_word)
+        _card_toggle_row(vc_v, 'Spoken Replies', 'voice_out', self.voice_output, self.toggle_voice_output)
+        _card_toggle_row(vc_v, 'Floating Companion Bot', 'orb', self.orb.isVisible(), self.toggle_orb)
+        vc_v.addStretch(1)
+        cards_row.addWidget(vc_card, 1)
 
-        # Minimize to Tray toggle
-        self.tray_toggle_btn = self.button('', self.toggle_minimize_to_tray); pv.addWidget(self.tray_toggle_btn); self._update_tray_btn_text()
+        sys_card, sys_v = self.panel('💻  System & Shortcuts')
+        sys_v.setSpacing(8)
+        _card_toggle_row(sys_v, 'Start with Windows', 'startup', is_run_at_startup(), self.toggle_startup)
+        _card_toggle_row(sys_v, 'Minimize to Tray on ×', 'tray', self.minimize_to_tray, self.toggle_minimize_to_tray)
+        _card_toggle_row(sys_v, 'Hand Gesture Mouse', 'gesture', self.gesture_active, self.toggle_hand_gesture)
+        bot_row = QHBoxLayout(); bot_row.setContentsMargins(0, 4, 0, 4); bot_row.setSpacing(10)
+        bot_lbl = QLabel('Companion Style'); bot_lbl.setStyleSheet('font-size:10.5pt;font-weight:500;')
+        self.bot_btn = self.button('', self.choose_bot)
+        self.bot_btn.setMinimumHeight(30)
+        self.bot_btn.setStyleSheet('padding:5px 12px;text-align:center;border-radius:10px;')
+        self._bot_text()
+        bot_row.addWidget(bot_lbl, 1)
+        bot_row.addWidget(self.bot_btn)
+        sys_v.addLayout(bot_row)
+        sys_v.addStretch(1)
+        cards_row.addWidget(sys_card, 1)
+
+        pv.addLayout(cards_row)
+        self._update_gesture_ui()
+        self._voice_out_text()
+        self._update_wake_btn_text()
+        self._update_auto_mic_btn_text()
+        self._update_startup_btn_text()
+        self._update_tray_btn_text()
 
         self.glass_btn = self.button('', self.cycle_glass); pv.addWidget(self.glass_btn)
         tl = QLabel('Glass tint — left is clearest, right is easier to read'); tl.setObjectName('muted'); pv.addWidget(tl)
@@ -1381,24 +1469,42 @@ class Nova(QMainWindow):
         if hasattr(self, 'voice_state'):
             self.voice_state.set_wake_word(enabled=self.wake_enabled, active=wake_active_now)
         if hasattr(self, 'wake_badge') and self.wake_badge is not None:
+            th = get_theme(getattr(self, 'theme_key', 'cyan'))
+            ar, ag, ab = th['acc_rgb']
+            is_light = bool(th['light'])
             if not self.wake_enabled:
                 self.wake_badge.setText('👂 Wake Word: Off')
-                self.wake_badge.setStyleSheet('padding:3px 10px;background:rgba(40,50,60,90);border:1px solid rgba(120,130,140,100);border-radius:10px;font-size:9pt;font-weight:600;color:#9cb5c6')
+                bg = 'rgba(15,23,42,20)' if is_light else 'rgba(40,50,60,90)'
+                bd = 'rgba(15,23,42,75)' if is_light else 'rgba(120,130,140,100)'
+                col = '#334155' if is_light else '#9cb5c6'
+                self.wake_badge.setStyleSheet(f'padding:3px 10px;background:{bg};border:1px solid {bd};border-radius:10px;font-size:9pt;font-weight:600;color:{col}')
                 self.wake_badge.setToolTip('Wake-word monitoring is OFF. Use the Mic button to start listening.')
             elif in_text_mode:
                 self.wake_badge.setText('👂 Wake Word: Paused (Text Mode)')
-                self.wake_badge.setStyleSheet('padding:3px 10px;background:rgba(95,70,155,105);border:1px solid #b59bff;border-radius:10px;font-size:9pt;font-weight:600;color:#efe6ff')
+                bg = 'rgba(99,102,241,28)' if is_light else 'rgba(95,70,155,105)'
+                bd = '#6366f1' if is_light else '#b59bff'
+                col = '#312e81' if is_light else '#efe6ff'
+                self.wake_badge.setStyleSheet(f'padding:3px 10px;background:{bg};border:1px solid {bd};border-radius:10px;font-size:9pt;font-weight:600;color:{col}')
                 self.wake_badge.setToolTip('Wake-word reactivation is paused while Text Mode is active. Switch back to Voice Mode or click Mic ON manually to re-enable.')
             elif paused or st == 'paused' or self.mic_on or self.mic_starting:
                 self.wake_badge.setText('👂 Wake Word: Paused (Mic Active)')
-                self.wake_badge.setStyleSheet('padding:3px 10px;background:rgba(180,120,30,90);border:1px solid rgba(255,180,60,140);border-radius:10px;font-size:9pt;font-weight:600;color:#ffe4a0')
+                bg = 'rgba(217,119,6,28)' if is_light else 'rgba(180,120,30,90)'
+                bd = '#d97706' if is_light else 'rgba(255,180,60,140)'
+                col = '#78350f' if is_light else '#ffe4a0'
+                self.wake_badge.setStyleSheet(f'padding:3px 10px;background:{bg};border:1px solid {bd};border-radius:10px;font-size:9pt;font-weight:600;color:{col}')
                 self.wake_badge.setToolTip('Wake-word listener is paused while conversational microphone listening is active.')
             elif st == 'error':
                 self.wake_badge.setText('👂 Wake Word: Error')
-                self.wake_badge.setStyleSheet('padding:3px 10px;background:rgba(180,40,40,90);border:1px solid rgba(255,80,80,140);border-radius:10px;font-size:9pt;font-weight:600;color:#ffa0a0')
+                bg = 'rgba(220,38,38,24)' if is_light else 'rgba(180,40,40,90)'
+                bd = '#dc2626' if is_light else 'rgba(255,80,80,140)'
+                col = '#991b1b' if is_light else '#ffa0a0'
+                self.wake_badge.setStyleSheet(f'padding:3px 10px;background:{bg};border:1px solid {bd};border-radius:10px;font-size:9pt;font-weight:600;color:{col}')
             else:
                 self.wake_badge.setText('👂 Wake Word: Active (Local)')
-                self.wake_badge.setStyleSheet('padding:3px 10px;background:rgba(30,120,180,90);border:1px solid rgba(80,210,255,140);border-radius:10px;font-size:9pt;font-weight:600;color:#a5f1ff')
+                bg = f'rgba({ar},{ag},{ab},32)' if is_light else 'rgba(30,120,180,90)'
+                bd = f'rgba({ar},{ag},{ab},140)'
+                col = '#0f172a' if is_light else th['brand']
+                self.wake_badge.setStyleSheet(f'padding:3px 10px;background:{bg};border:1px solid {bd};border-radius:10px;font-size:9pt;font-weight:600;color:{col}')
                 self.wake_badge.setToolTip('Local offline wake-word monitoring is active even when conversational mic is OFF. Say "Nova, start listening" to activate full listening.')
         if self.backend_running():
             self.send_cmd(cmd='wake_state', enabled=self.wake_enabled, active=wake_active_now)
@@ -1411,6 +1517,7 @@ class Nova(QMainWindow):
             self.wake_btn.setText(txt)
         if hasattr(self, 'tray_wake_act'):
             self.tray_wake_act.setText('Wake Word: Active' if self.wake_enabled else 'Wake Word: Paused')
+        self._sync_setting_switch('wake', self.wake_enabled)
 
     def toggle_wake_word(self):
         self.wake_enabled = not self.wake_enabled
@@ -1573,6 +1680,7 @@ class Nova(QMainWindow):
             self.startup_btn.setText(txt)
         if hasattr(self, 'tray_startup_act'):
             self.tray_startup_act.setChecked(active)
+        self._sync_setting_switch('startup', active)
 
     def toggle_minimize_to_tray(self):
         self.minimize_to_tray = not self.minimize_to_tray
@@ -1587,6 +1695,7 @@ class Nova(QMainWindow):
         )
         if hasattr(self, 'tray_toggle_btn'):
             self.tray_toggle_btn.setText(txt)
+        self._sync_setting_switch('tray', self.minimize_to_tray)
         if hasattr(self, 'close_btn') and self.close_btn is not None:
             self.close_btn.setToolTip(
                 'Minimize Glass Nova to System Tray (use Tray → Exit Glass Nova to quit)'
@@ -1671,6 +1780,54 @@ class Nova(QMainWindow):
     def apply_backdrop(self):
         msg = apply_backdrop(self, self.glass_mode == 'frost')
         if msg: self.append_log(msg)
+    def apply_ui_theme(self, theme_key: str = 'cyan', persist: bool = True):
+        key = str(theme_key or 'cyan').strip().lower()
+        if key not in THEMES:
+            key = 'cyan'
+        self.theme_key = key
+        if persist:
+            self.settings.setValue('ui_theme', key)
+        self.setStyleSheet(build_theme_stylesheet(key))
+        if hasattr(self, 'root') and self.root is not None:
+            self.root.set_theme(key)
+        if hasattr(self, 'pill') and self.pill is not None:
+            self.pill.set_theme(key)
+        if hasattr(self, 'spotlight') and self.spotlight is not None:
+            self.spotlight.apply_theme(key)
+        th = get_theme(key)
+        ar, ag, ab = th['acc_rgb']
+        if hasattr(self, 'top_brand_lbl') and self.top_brand_lbl is not None:
+            self.top_brand_lbl.setStyleSheet(f"font-weight:700;color:{th['brand']}")
+        if hasattr(self, 'update_version_lbl') and self.update_version_lbl is not None:
+            self.update_version_lbl.setStyleSheet(f"font-weight:600;color:{th['brand']}")
+        if hasattr(self, 'chat_attach_bar') and self.chat_attach_bar is not None:
+            abg = f"rgba({ar},{ag},{ab},28)" if th['light'] else 'rgba(20,52,86,155)'
+            self.chat_attach_bar.setStyleSheet(f"QFrame{{background:{abg};border:1px solid rgba({ar},{ag},{ab},135);border-radius:10px}}")
+        if hasattr(self, 'chat_attach_lbl') and self.chat_attach_lbl is not None:
+            self.chat_attach_lbl.setStyleSheet(f"color:{th['text']};font-size:9pt;font-weight:600")
+        if hasattr(self, 'chat_status_bar') and self.chat_status_bar is not None:
+            bar_bg = f"rgba({ar},{ag},{ab},28)" if th['light'] else f"rgba({ar},{ag},{ab},24)"
+            bar_bd = f"rgba({ar},{ag},{ab},110)"
+            self.chat_status_bar.setStyleSheet(f"font-size:8.5pt;padding:4px 8px;background:{bar_bg};border:1px solid {bar_bd};border-radius:8px;color:{th['text']}")
+        if hasattr(self, 'wake_badge') and self.wake_badge is not None:
+            self._update_wake_badge()
+        for sw in getattr(self, '_theme_toggles', []):
+            sw.set_theme(key)
+        for gf in getattr(self, '_hover_glows', []):
+            gf.set_theme(key)
+        for k, btn in getattr(self, '_theme_buttons', {}).items():
+            btn.setObjectName('primary' if k == key else '')
+            if hasattr(btn, '_glow_filter') and btn._glow_filter is not None:
+                btn._glow_filter.set_primary(k == key)
+            btn.style().unpolish(btn); btn.style().polish(btn)
+        if hasattr(self, 'chatlog') and self.chatlog is not None:
+            self._render_chat()
+
+    def _sync_setting_switch(self, key: str, checked: bool):
+        sw = getattr(self, '_setting_switches', {}).get(key)
+        if sw is not None:
+            sw.setChecked(bool(checked))
+
     def _glass_text(self): self.glass_btn.setText('Glass: Clear — 100% see-through   (click for Frosted blur)' if self.glass_mode == 'clear' else 'Glass: Frosted blur   (click for Clear)')
     def cycle_glass(self):
         self.glass_mode = 'frost' if self.glass_mode == 'clear' else 'clear'; self.settings.setValue('glass_mode', self.glass_mode); self._glass_text(); self._layout_mode(); self.apply_backdrop()
@@ -1698,14 +1855,12 @@ class Nova(QMainWindow):
     def _show_companion_only(self):
         if hasattr(self, 'orb') and self.orb:
             self.orb.show_bot()
-            if hasattr(self, 'orb_check'):
-                self.orb_check.setText('Disable floating bot')
+            self._sync_setting_switch('orb', True)
 
     def _hide_companion_only(self):
         if hasattr(self, 'orb') and self.orb:
             self.orb.hide()
-            if hasattr(self, 'orb_check'):
-                self.orb_check.setText('Enable floating bot')
+            self._sync_setting_switch('orb', False)
     def _make_bot(self, kind):                   # bots are created once (Ghost only when first chosen) and reused
         if kind in self.bots: return self.bots[kind]
         try:
@@ -1722,10 +1877,10 @@ class Nova(QMainWindow):
         except Exception as e: self._bot_error = f'{type(e).__name__}: {e}'; return None
         if hasattr(b, 'open_requested'): b.open_requested.connect(self.open_main_window)
         if hasattr(b, 'exit_requested'): b.exit_requested.connect(self.quit_app)
-        if hasattr(b, 'hidden'): b.hidden.connect(lambda: self.orb_check.setText('Enable floating bot'))
+        if hasattr(b, 'hidden'): b.hidden.connect(lambda: self._sync_setting_switch('orb', False))
         self.bots[kind] = b; return b
     def _bot_text(self):
-        self.bot_btn.setText(f"Companion: {BOT_NAMES[self.bot_kind]}   (click to switch)")
+        self.bot_btn.setText(f"{BOT_NAMES[self.bot_kind]}  ▾")
     def choose_bot(self):
         m = QMenu(self); m.setStyleSheet(MENU_CSS)
         for kind, name in BOT_NAMES.items(): m.addAction(('●   ' if kind == self.bot_kind else '      ') + name).setData(kind)
@@ -1746,7 +1901,7 @@ class Nova(QMainWindow):
         new.show_bot()
         if centre: new.move(centre - QPoint(new.width() // 2, new.height() // 2))
         if hasattr(new, 'ensure_on_screen'): new.ensure_on_screen()
-        self.orb_check.setText('Disable floating bot')
+        self._sync_setting_switch('orb', True)
         self._bot_text()
 
     def toggle_orb(self):
@@ -1755,7 +1910,7 @@ class Nova(QMainWindow):
             self.companion_bridge.show() if on else self.companion_bridge.hide()
         else:
             self.orb.show_bot() if on else self.orb.hide()
-        self.orb_check.setText('Disable floating bot' if on else 'Enable floating bot')
+        self._sync_setting_switch('orb', on)
 
     # -- assistant backend: pc_assistant.py runs ONE Gemini Live session; voice and typed chat both talk to it
     MARK = '@@NOVA@@'
@@ -2127,6 +2282,11 @@ class Nova(QMainWindow):
     def _render_chat(self):
         out = []
         q = getattr(self, '_chat_search_query', '').lower()
+        th = get_theme(getattr(self, 'theme_key', 'cyan'))
+        u_bg = th['user_bubble_bg']
+        b_bg = th['bot_bubble_bg']
+        b_txt = th['bubble_txt']
+        acc = th['acc']
         for e in self.chat_entries:
             raw_txt = e['text'].strip()
             if not raw_txt:
@@ -2135,12 +2295,34 @@ class Nova(QMainWindow):
                 continue
             txt = html.escape(raw_txt).replace('\n', '<br>')
             r = e['role']
-            if r == 'error': out.append(f'<span style="color:#ff9aa8">{txt}</span>')
-            else: out.append({'you': '<b>You:</b> ', 'voice': '<b>You (voice):</b> ', 'model': f'<b>{APP_NAME}:</b> '}.get(r, '') + txt)
+            if r == 'error':
+                out.append(
+                    f'<table width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 8px 0">'
+                    f'<tr><td style="background:#3a121e;color:#ff9aa8;padding:8px 12px;border-radius:10px">{txt}</td></tr></table>'
+                )
+            elif r in ('you', 'voice'):
+                lbl = 'You (voice):' if r == 'voice' else 'You:'
+                out.append(
+                    f'<table width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 8px 0">'
+                    f'<tr><td width="18%"></td>'
+                    f'<td style="background:{u_bg};color:{b_txt};padding:9px 13px;border-radius:12px">'
+                    f'<b style="color:{acc}">{lbl}</b> {txt}</td></tr></table>'
+                )
+            else:
+                out.append(
+                    f'<table width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 8px 0">'
+                    f'<tr><td style="background:{b_bg};color:{b_txt};padding:9px 13px;border-radius:12px">'
+                    f'<b style="color:{acc}">✦ {APP_NAME}:</b> {txt}</td><td width="14%"></td></tr></table>'
+                )
         if q and not out:
-            out.append(f'<i style="color:#9cb5c6">No messages in this chat matching "{html.escape(q)}".</i>')
-        if self._awaiting_reply: out.append(f'<i>{APP_NAME} is thinking…</i>')
-        self.chatlog.setHtml(''.join(f'<p style="margin:0 0 8px 0">{o}</p>' for o in out))
+            out.append(f'<p style="color:{th["muted"]}"><i>No messages in this chat matching "{html.escape(q)}".</i></p>')
+        if self._awaiting_reply:
+            out.append(
+                f'<table width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 8px 0">'
+                f'<tr><td style="background:{b_bg};color:{th["muted"]};padding:8px 12px;border-radius:12px">'
+                f'<i>{APP_NAME} is thinking…</i></td><td width="30%"></td></tr></table>'
+            )
+        self.chatlog.setHtml(''.join(out))
         bar = self.chatlog.verticalScrollBar(); bar.setValue(bar.maximum())
 
     # -- typed chat: sent into the SAME live session the microphone uses
@@ -2234,6 +2416,7 @@ class Nova(QMainWindow):
         txt = 'Spoken replies: On   (click to turn off)' if self.voice_output else 'Spoken replies: Off   (click to turn on)'
         if hasattr(self, 'voice_out_btn'): self.voice_out_btn.setText(txt)
         if hasattr(self, 'tray_voice_out_act'): self.tray_voice_out_act.setText('Spoken Replies: On' if self.voice_output else 'Spoken Replies: Off')
+        self._sync_setting_switch('voice_out', self.voice_output)
         self._sync_voice_control_ui()
 
     def _sync_voice_control_ui(self):
@@ -2381,6 +2564,7 @@ class Nova(QMainWindow):
             )
         if hasattr(self, 'tray_gesture_act'):
             self.tray_gesture_act.setText('Hand Gesture Mouse: Active' if self.gesture_active else 'Hand Gesture Mouse: Off')
+        self._sync_setting_switch('gesture', self.gesture_active)
 
     # -- Feature 2: Screen Pointing (user-selected region only, permission-gated, guidance only)
     def _request_local_screen_permission(self, description: str) -> bool:

@@ -233,10 +233,10 @@ def test_ui_components():
     assert hasattr(win, 'wake_badge') and win.wake_badge is not None
     assert hasattr(win, 'screen_badge')
     assert hasattr(win, 'control_badge')
-    assert hasattr(win, 'wake_btn')
+    assert hasattr(win, '_setting_switches') and 'wake' in win._setting_switches
     assert hasattr(win, 'tasks_view')
     assert hasattr(win, 'memories_view')
-    assert win.wake_btn.text().startswith('Wake Word ("Hey Nova")')
+    assert win._setting_switches['wake'].isChecked() == win.wake_enabled
     assert win.screen_badge.isHidden()
     assert win.control_badge.isHidden()
 
@@ -253,7 +253,7 @@ def test_ui_components():
 
     assert hasattr(win, 'gesture_badge')
     assert hasattr(win, 'sidebar_gesture_btn')
-    assert hasattr(win, 'gesture_btn')
+    assert 'gesture' in win._setting_switches
     win._on_event({"t": "gesture", "status": "running"})
     assert not win.gesture_badge.isHidden()
     win._on_event({"t": "gesture", "status": "stopped"})

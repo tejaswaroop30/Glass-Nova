@@ -195,12 +195,12 @@ class OnboardingWizardUiTests(unittest.TestCase):
                 self.assertEqual(win.ai_mode, "offline")
                 self.assertIn("Offline", win.mode_badge.text())
                 self.assertTrue(win.auto_start_mic)
-                self.assertIn("On", win.auto_mic_btn.text())
+                self.assertTrue(win._setting_switches["auto_mic"].isChecked())
 
-                # Toggle button flips auto_start_mic off cleanly
+                # Toggle switch flips auto_start_mic off cleanly
                 win.toggle_auto_start_mic()
                 self.assertFalse(win.auto_start_mic)
-                self.assertIn("Off", win.auto_mic_btn.text())
+                self.assertFalse(win._setting_switches["auto_mic"].isChecked())
             finally:
                 win.close()
                 app.processEvents()

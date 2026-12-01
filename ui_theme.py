@@ -4,9 +4,9 @@ import sys
 import winreg
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor as C, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QGraphicsDropShadowEffect, QWidget
 
 from bot import cl, lgrad, rgrad, st
 
@@ -23,26 +23,218 @@ BOT_NAMES = {
     "cloudy": "Cloudy",
 }
 
-STYLE = """
-QWidget{color:#f1fbff;font-family:'Segoe UI';font-size:10pt;background:transparent}
-QFrame#panel{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(16,44,74,220),stop:.5 rgba(10,30,54,228),stop:1 rgba(6,19,37,236));border:1px solid rgba(93,210,255,155);border-radius:22px}
-QFrame#sidebar{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(14,48,80,224),stop:.5 rgba(9,32,58,232),stop:1 rgba(5,20,38,240));border:1px solid rgba(93,210,255,155);border-radius:22px}
-QScrollArea{background:transparent;border:none}
-QScrollBar:vertical{background:rgba(6,22,40,120);width:9px;margin:4px 2px 4px 2px;border-radius:4px}
-QScrollBar::handle:vertical{background:rgba(70,195,245,165);min-height:26px;border-radius:4px}
-QScrollBar::handle:vertical:hover{background:#5efaff}
-QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0px}
-QLabel#muted{color:#c8e6f5} QLabel#heading{font-size:21pt;font-weight:650} QLabel#brand{font-size:17pt;font-weight:700;color:#a5f1ff}
-QPushButton{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(42,108,152,190),stop:1 rgba(14,48,80,210));border:1px solid rgba(110,210,248,145);border-radius:12px;padding:8px 14px;text-align:left}
-QPushButton:hover{background:rgba(32,135,180,215);border-color:#39c6ff} QPushButton:disabled{color:rgba(241,251,255,120)}
-QPushButton#primary{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(32,169,232,235),stop:1 rgba(23,85,165,240));border:1px solid #a0efff;font-weight:700}
-QPushButton#nav{background:transparent;border:1px solid transparent;padding:12px} QPushButton#nav:hover{background:rgba(34,137,192,45)}
-QPushButton#nav:checked{background:transparent;border:1px solid transparent;color:#ffffff}
-QPushButton#ctl{background:rgba(35,115,160,140);border:1px solid rgba(100,220,255,120);border-radius:8px;padding:0;text-align:center;font-size:12pt}
-QPushButton#ctl:hover{background:rgba(40,165,220,200)}
-QTextEdit,QLineEdit{background:rgba(4,18,34,210);border:1px solid rgba(81,190,238,150);border-radius:14px;padding:8px 10px;selection-background-color:#176fa4}
-QSlider::groove:horizontal{height:6px;background:rgba(255,255,255,55);border-radius:3px} QSlider::sub-page:horizontal{background:#39c6ff;border-radius:3px}
-QSlider::handle:horizontal{background:#a5f1ff;width:16px;margin:-6px 0;border-radius:8px;border:1px solid white}"""
+THEME_ORDER = ("cyan", "violet", "rose", "amber", "white", "black")
+THEMES = {
+    "cyan": {
+        "label": "🌊 Cyan",
+        "light": False,
+        "text": "#f1fbff",
+        "muted": "#c8e6f5",
+        "brand": "#a5f1ff",
+        "acc": "#38e8ff",
+        "acc2": "#4d8eff",
+        "acc_rgb": (56, 232, 255),
+        "root_top": (14, 42, 74),
+        "root_mid": (8, 26, 50),
+        "root_bot": (4, 15, 32),
+        "rim": (140, 230, 255, 185),
+        "panel_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(16,44,74,220),stop:.5 rgba(10,30,54,228),stop:1 rgba(6,19,37,236))",
+        "sidebar_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(14,48,80,224),stop:.5 rgba(9,32,58,232),stop:1 rgba(5,20,38,240))",
+        "panel_border": "rgba(93,210,255,155)",
+        "btn_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(32,84,126,195),stop:1 rgba(14,44,76,215))",
+        "btn_border": "rgba(110,210,248,145)",
+        "btn_hover": "rgba(42,152,212,228)",
+        "primary_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #26d4ff,stop:1 #4b74ff)",
+        "primary_hover": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #5ce6ff,stop:1 #6d8fff)",
+        "primary_txt": "#041122",
+        "input_bg": "rgba(4,18,34,215)",
+        "input_border": "rgba(81,190,238,155)",
+        "user_bubble_bg": "#154673",
+        "bot_bubble_bg": "#0c2240",
+        "bubble_txt": "#eef9ff",
+    },
+    "violet": {
+        "label": "🌌 Violet",
+        "light": False,
+        "text": "#f5f0ff",
+        "muted": "#d4c4f5",
+        "brand": "#d8b4fe",
+        "acc": "#c084fc",
+        "acc2": "#6366f1",
+        "acc_rgb": (192, 132, 252),
+        "root_top": (32, 18, 64),
+        "root_mid": (20, 12, 44),
+        "root_bot": (11, 6, 26),
+        "rim": (196, 155, 255, 185),
+        "panel_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(36,20,72,224),stop:.5 rgba(24,14,52,232),stop:1 rgba(14,8,34,240))",
+        "sidebar_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(34,18,68,228),stop:.5 rgba(22,12,48,236),stop:1 rgba(12,6,30,242))",
+        "panel_border": "rgba(182,135,255,155)",
+        "btn_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(76,44,132,195),stop:1 rgba(38,22,74,215))",
+        "btn_border": "rgba(192,145,255,145)",
+        "btn_hover": "rgba(128,74,212,225)",
+        "primary_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #c084fc,stop:1 #6366f1)",
+        "primary_hover": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #d8a8ff,stop:1 #818cf8)",
+        "primary_txt": "#0e0620",
+        "input_bg": "rgba(14,8,32,218)",
+        "input_border": "rgba(175,130,250,155)",
+        "user_bubble_bg": "#3c2170",
+        "bot_bubble_bg": "#1c103a",
+        "bubble_txt": "#f5f0ff",
+    },
+    "rose": {
+        "label": "🌸 Rose",
+        "light": False,
+        "text": "#fff1f5",
+        "muted": "#f5c6d4",
+        "brand": "#fda4af",
+        "acc": "#fb7185",
+        "acc2": "#ec4899",
+        "acc_rgb": (251, 113, 133),
+        "root_top": (56, 16, 34),
+        "root_mid": (38, 12, 24),
+        "root_bot": (22, 6, 14),
+        "rim": (255, 148, 174, 185),
+        "panel_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(58,18,36,224),stop:.5 rgba(40,12,26,232),stop:1 rgba(24,8,16,240))",
+        "sidebar_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(54,16,34,228),stop:.5 rgba(36,10,24,236),stop:1 rgba(20,6,14,242))",
+        "panel_border": "rgba(251,113,145,155)",
+        "btn_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(122,36,68,195),stop:1 rgba(64,18,38,215))",
+        "btn_border": "rgba(253,142,168,145)",
+        "btn_hover": "rgba(190,56,102,225)",
+        "primary_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #fb7185,stop:1 #ec4899)",
+        "primary_hover": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #fda4af,stop:1 #f472b6)",
+        "primary_txt": "#240612",
+        "input_bg": "rgba(28,8,18,218)",
+        "input_border": "rgba(244,114,152,155)",
+        "user_bubble_bg": "#6b1f3c",
+        "bot_bubble_bg": "#321020",
+        "bubble_txt": "#fff1f5",
+    },
+    "amber": {
+        "label": "🔥 Amber",
+        "light": False,
+        "text": "#fffbeb",
+        "muted": "#f3dfb4",
+        "brand": "#fde68a",
+        "acc": "#ffd45c",
+        "acc2": "#f59e0b",
+        "acc_rgb": (255, 212, 92),
+        "root_top": (54, 34, 12),
+        "root_mid": (36, 22, 8),
+        "root_bot": (20, 12, 4),
+        "rim": (255, 216, 112, 185),
+        "panel_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(56,36,14,224),stop:.5 rgba(38,24,10,232),stop:1 rgba(22,14,6,240))",
+        "sidebar_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(52,32,12,228),stop:.5 rgba(34,20,8,236),stop:1 rgba(18,10,4,242))",
+        "panel_border": "rgba(255,204,92,155)",
+        "btn_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(118,74,22,195),stop:1 rgba(62,38,12,215))",
+        "btn_border": "rgba(255,212,108,145)",
+        "btn_hover": "rgba(182,114,28,225)",
+        "primary_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #ffd45c,stop:1 #f59e0b)",
+        "primary_hover": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #fde68a,stop:1 #fbbf24)",
+        "primary_txt": "#221203",
+        "input_bg": "rgba(26,16,6,218)",
+        "input_border": "rgba(245,184,72,155)",
+        "user_bubble_bg": "#633d12",
+        "bot_bubble_bg": "#2e1c0a",
+        "bubble_txt": "#fffbeb",
+    },
+    "white": {
+        "label": "☀ White",
+        "light": True,
+        "text": "#0f172a",
+        "muted": "#475569",
+        "brand": "#0284c7",
+        "acc": "#0284c7",
+        "acc2": "#4f46e5",
+        "acc_rgb": (2, 132, 199),
+        "root_top": (244, 249, 255),
+        "root_mid": (234, 242, 252),
+        "root_bot": (222, 234, 248),
+        "rim": (2, 132, 199, 135),
+        "panel_bg": "rgba(255,255,255,232)",
+        "sidebar_bg": "rgba(248,251,255,238)",
+        "panel_border": "rgba(15,23,42,42)",
+        "btn_bg": "rgba(255,255,255,240)",
+        "btn_border": "rgba(15,23,42,58)",
+        "btn_hover": "rgba(224,242,254,245)",
+        "primary_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #0284c7,stop:1 #4f46e5)",
+        "primary_hover": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #0ea5e9,stop:1 #6366f1)",
+        "primary_txt": "#ffffff",
+        "input_bg": "rgba(255,255,255,248)",
+        "input_border": "rgba(2,132,199,125)",
+        "user_bubble_bg": "#dbeafe",
+        "bot_bubble_bg": "#f1f5f9",
+        "bubble_txt": "#0f172a",
+    },
+    "black": {
+        "label": "🖤 Black",
+        "light": False,
+        "text": "#f8fafc",
+        "muted": "#94a3b8",
+        "brand": "#e2e8f0",
+        "acc": "#e2e8f0",
+        "acc2": "#94a3b8",
+        "acc_rgb": (226, 232, 240),
+        "root_top": (12, 13, 17),
+        "root_mid": (7, 8, 11),
+        "root_bot": (3, 3, 5),
+        "rim": (200, 212, 228, 115),
+        "panel_bg": "rgba(15,16,21,238)",
+        "sidebar_bg": "rgba(11,12,16,244)",
+        "panel_border": "rgba(255,255,255,36)",
+        "btn_bg": "rgba(28,30,38,232)",
+        "btn_border": "rgba(255,255,255,52)",
+        "btn_hover": "rgba(52,56,68,242)",
+        "primary_bg": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #f1f5f9,stop:1 #cbd5e1)",
+        "primary_hover": "qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #ffffff,stop:1 #e2e8f0)",
+        "primary_txt": "#050608",
+        "input_bg": "rgba(8,9,13,242)",
+        "input_border": "rgba(255,255,255,56)",
+        "user_bubble_bg": "#272a36",
+        "bot_bubble_bg": "#14161d",
+        "bubble_txt": "#f8fafc",
+    },
+}
+
+
+def get_theme(theme_key: str = "cyan") -> dict:
+    return THEMES.get(str(theme_key or "cyan").strip().lower(), THEMES["cyan"])
+
+
+def build_theme_stylesheet(theme_key: str = "cyan") -> str:
+    t = get_theme(theme_key)
+    r, g, b = t["acc_rgb"]
+    dis_col = "rgba(15,23,42,100)" if t["light"] else "rgba(241,251,255,115)"
+    nav_checked = "#0284c7" if t["light"] else "#ffffff"
+    nav_hover = f"rgba({r},{g},{b},35)"
+    sb_bg = "rgba(15,23,42,24)" if t["light"] else "rgba(6,22,40,120)"
+    return f"""
+QWidget{{color:{t['text']};font-family:'Segoe UI';font-size:10pt;background:transparent}}
+QFrame#panel{{background:{t['panel_bg']};border:1px solid {t['panel_border']};border-radius:22px}}
+QFrame#sidebar{{background:{t['sidebar_bg']};border:1px solid {t['panel_border']};border-radius:22px}}
+QScrollArea{{background:transparent;border:none}}
+QScrollBar:vertical{{background:{sb_bg};width:9px;margin:4px 2px 4px 2px;border-radius:4px}}
+QScrollBar::handle:vertical{{background:rgba({r},{g},{b},165);min-height:26px;border-radius:4px}}
+QScrollBar::handle:vertical:hover{{background:{t['acc']}}}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0px}}
+QLabel#muted{{color:{t['muted']}}} QLabel#heading{{font-size:21pt;font-weight:650}} QLabel#brand{{font-size:17pt;font-weight:700;color:{t['brand']}}}
+QPushButton{{background:{t['btn_bg']};color:{t['text']};border:1px solid {t['btn_border']};border-radius:12px;padding:8px 14px;text-align:left}}
+QPushButton:hover{{background:{t['btn_hover']};border:1.5px solid {t['acc']}}}
+QPushButton:disabled{{color:{dis_col}}}
+QPushButton#primary{{background:{t['primary_bg']};color:{t['primary_txt']};border:1px solid {t['acc']};font-weight:700}}
+QPushButton#primary:hover{{background:{t['primary_hover']};border:1.5px solid #ffffff}}
+QPushButton#nav{{background:transparent;border:1px solid transparent;padding:12px}}
+QPushButton#nav:hover{{background:{nav_hover};border:1px solid rgba({r},{g},{b},70)}}
+QPushButton#nav:checked{{background:transparent;border:1px solid transparent;color:{nav_checked};font-weight:700}}
+QPushButton#ctl{{background:{t['btn_bg']};border:1px solid {t['btn_border']};border-radius:8px;padding:0;text-align:center;font-size:12pt}}
+QPushButton#ctl:hover{{background:{t['btn_hover']};border-color:{t['acc']}}}
+QTextEdit,QLineEdit,QComboBox,QListWidget{{background:{t['input_bg']};color:{t['text']};border:1px solid {t['input_border']};border-radius:14px;padding:8px 10px;selection-background-color:rgba({r},{g},{b},140)}}
+QTextEdit:focus,QLineEdit:focus{{border:1.5px solid {t['acc']}}}
+QSlider::groove:horizontal{{height:6px;background:rgba({r},{g},{b},65);border-radius:3px}}
+QSlider::sub-page:horizontal{{background:{t['acc']};border-radius:3px}}
+QSlider::handle:horizontal{{background:{t['brand']};width:16px;margin:-6px 0;border-radius:8px;border:1px solid white}}"""
+
+
+STYLE = build_theme_stylesheet("cyan")
 
 MENU_CSS = (
     "QMenu{background:#0c2038;color:#eaf8ff;border:1px solid #3fb8f0;padding:6px;font-family:'Segoe UI';font-size:10pt}"
@@ -51,9 +243,150 @@ MENU_CSS = (
 )
 
 
+class HoverGlowFilter(QObject):
+    """Adds a soft luminous outer halo glow to buttons using QGraphicsDropShadowEffect."""
+
+    def __init__(self, widget: QWidget, theme_key: str = "cyan", primary: bool = False):
+        super().__init__(widget)
+        self._widget = widget
+        self.primary = bool(primary)
+        self._hovered = False
+        self.effect = QGraphicsDropShadowEffect(widget)
+        self.effect.setOffset(0, 0)
+        self._rgb = (56, 232, 255)
+        self._light = False
+        self.set_theme(theme_key)
+        widget.setGraphicsEffect(self.effect)
+        widget.installEventFilter(self)
+
+    def set_primary(self, primary: bool):
+        self.primary = bool(primary)
+        self._refresh()
+
+    def set_theme(self, theme_key: str):
+        t = get_theme(theme_key)
+        self._rgb = t["acc_rgb"]
+        self._light = bool(t["light"])
+        self._refresh()
+
+    def _refresh(self):
+        if not self._widget.isEnabled():
+            blur, alpha = 0, 0
+        elif self._hovered:
+            blur = 28 if self.primary else 18
+            alpha = (165 if self._light else 225) if self.primary else (110 if self._light else 170)
+        else:
+            blur = 14 if self.primary else 0
+            alpha = (95 if self._light else 140) if self.primary else 0
+        r, g, b = self._rgb
+        self.effect.setBlurRadius(blur)
+        self.effect.setColor(C(r, g, b, alpha))
+
+    def eventFilter(self, obj, ev):
+        et = ev.type()
+        if et == QEvent.Enter:
+            self._hovered = True
+            self._refresh()
+        elif et == QEvent.Leave:
+            self._hovered = False
+            self._refresh()
+        elif et == QEvent.EnabledChange:
+            self._refresh()
+        return False
+
+
+class ToggleSwitch(QWidget):
+    """Crisp pill ON/OFF toggle switch with high-contrast OFF track in both dark and White themes."""
+
+    toggled = Signal(bool)
+
+    def __init__(self, checked: bool = False, theme_key: str = "cyan", parent=None):
+        super().__init__(parent)
+        self._checked = bool(checked)
+        self._theme_key = theme_key
+        self.setFixedSize(44, 24)
+        self.setCursor(Qt.PointingHandCursor)
+        self._glow = QGraphicsDropShadowEffect(self)
+        self._glow.setOffset(0, 0)
+        self.setGraphicsEffect(self._glow)
+        self._refresh_glow()
+
+    def _refresh_glow(self):
+        t = get_theme(self._theme_key)
+        r, g, b = t["acc_rgb"]
+        if self._checked:
+            self._glow.setBlurRadius(18)
+            self._glow.setColor(C(r, g, b, 130 if t["light"] else 190))
+        else:
+            self._glow.setBlurRadius(0)
+            self._glow.setColor(C(r, g, b, 0))
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, val: bool):
+        v = bool(val)
+        if v != self._checked:
+            self._checked = v
+            self._refresh_glow()
+            self.update()
+
+    def set_theme(self, theme_key: str):
+        self._theme_key = theme_key
+        self._refresh_glow()
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._checked = not self._checked
+            self._refresh_glow()
+            self.update()
+            self.toggled.emit(self._checked)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        t = get_theme(self._theme_key)
+        r, g, b = t["acc_rgb"]
+        rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        if self._checked:
+            if self._theme_key == "black":
+                track_fill = C(168, 180, 198, 235)
+                track_border = C(226, 232, 240, 245)
+            else:
+                track_fill = C(r, g, b, 230)
+                track_border = C(r, g, b, 255)
+        elif t["light"]:
+            track_fill = C(15, 23, 42, 62)
+            track_border = C(15, 23, 42, 115)
+        else:
+            track_fill = C(255, 255, 255, 48)
+            track_border = C(255, 255, 255, 88)
+        p.setBrush(QBrush(track_fill))
+        p.setPen(QPen(track_border, 1.2))
+        p.drawRoundedRect(rect, 11, 11)
+
+        thumb_d = 18.0
+        tx = (self.width() - thumb_d - 3.0) if self._checked else 3.0
+        ty = (self.height() - thumb_d) / 2.0
+        # Subtle shadow under thumb for crisp visibility on White theme
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(C(0, 0, 0, 55)))
+        p.drawEllipse(QRectF(tx, ty + 1.0, thumb_d, thumb_d))
+        p.setBrush(QBrush(C(255, 255, 255)))
+        p.drawEllipse(QRectF(tx, ty, thumb_d, thumb_d))
+
+
 class GlassRoot(QWidget):
-    """Controlled dark-glass root backdrop with proper surface opacity isolation so desktop windows never bleed into UI text."""
-    inset, radius, tint = 14, 26, 224
+    """Controlled glass root backdrop supporting all 6 curated Glass Nova themes."""
+    inset, radius, tint, theme_key = 14, 26, 224, "cyan"
+
+    def set_theme(self, theme_key: str):
+        self.theme_key = theme_key if theme_key in THEMES else "cyan"
+        self.update()
 
     def set_tint(self, v):
         self.tint = cl(int(v), 145, 252)
@@ -67,30 +400,53 @@ class GlassRoot(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         i, r, t = self.inset, self.radius, self.tint
+        th = get_theme(self.theme_key)
+        ar, ag, ab = th["acc_rgb"]
         b = QRectF(self.rect()).adjusted(i, i, -i, -i)
         for k in range(i, 0, -1):
-            st(p, None, (57, 198, 255, int(38 * (1 - k / (i + 1)) ** 2)), 1.6)
+            st(p, None, (ar, ag, ab, int(36 * (1 - k / (i + 1)) ** 2)), 1.6)
             p.drawRoundedRect(b.adjusted(-k, -k, k, k), r + k, r + k)
-        top_a = cl(int(t * 0.94), 135, 248)
-        mid_a = cl(int(t * 0.98), 150, 252)
-        bot_a = cl(int(t * 1.03), 165, 255)
+        top_a = cl(int(t * 0.96), 150, 250) if not th["light"] else 248
+        mid_a = cl(int(t * 0.99), 165, 252) if not th["light"] else 250
+        bot_a = cl(int(t * 1.03), 180, 255) if not th["light"] else 252
+        rt, rm, rb = th["root_top"], th["root_mid"], th["root_bot"]
         st(p, lgrad(b.left(), b.top(), b.right(), b.bottom(),
-                    (0, (14, 42, 74, top_a)),
-                    (.5, (8, 26, 50, mid_a)),
-                    (1, (4, 15, 32, bot_a))))
+                    (0, (rt[0], rt[1], rt[2], top_a)),
+                    (.5, (rm[0], rm[1], rm[2], mid_a)),
+                    (1, (rb[0], rb[1], rb[2], bot_a))))
         p.drawRoundedRect(b, r, r)
-        st(p, None, (140, 230, 255, 185), 1.3)
+        # Soft top-center ambient spotlight glow (clipped cleanly inside the glass window)
+        p.save()
+        clip = QPainterPath()
+        clip.addRoundedRect(b, r, r)
+        p.setClipPath(clip)
+        spot_x = b.left() + b.width() * 0.42
+        spot_y = b.top() - b.height() * 0.04
+        spot_rad = max(b.width() * 0.48, 340.0)
+        spot_a = 34 if th["light"] else (62 if self.theme_key == "black" else 50)
+        st(p, rgrad(spot_x, spot_y, spot_rad,
+                    (0.0, (ar, ag, ab, spot_a)),
+                    (0.42, (ar, ag, ab, int(spot_a * 0.38))),
+                    (1.0, (ar, ag, ab, 0))))
+        p.drawRect(b)
+        p.restore()
+        st(p, None, th["rim"], 1.3)
         p.drawRoundedRect(b.adjusted(.6, .6, -.6, -.6), r, r)
 
 
 class NavPill(QWidget):
-    """Liquid-glass highlight that glides behind the active sidebar button."""
+    """Liquid-glass highlight that glides behind the active sidebar button and adapts to all 6 themes."""
     boost = 0.0
+    theme_key = "cyan"
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_TranslucentBackground)
+
+    def set_theme(self, theme_key: str):
+        self.theme_key = theme_key if theme_key in THEMES else "cyan"
+        self.update()
 
     def set_boost(self, v):
         self.boost = float(v)
@@ -102,31 +458,43 @@ class NavPill(QWidget):
         b = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         k = self.boost
         w = b.width()
+        th = get_theme(self.theme_key)
+        ar, ag, ab = th["acc_rgb"]
         body = QPainterPath()
         body.addRoundedRect(b, 13, 13)
         p.setClipPath(body)
+        if th["light"]:
+            st(p, lgrad(0, b.top(), 0, b.bottom(),
+                        (0, (ar, ag, ab, int(44 + 24 * k))),
+                        (1, (ar, ag, ab, int(24 + 14 * k)))))
+            p.drawPath(body)
+            p.setClipping(False)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(C(ar, ag, ab, 170), 1.4))
+            p.drawRoundedRect(b, 13, 13)
+            return
         st(p, lgrad(0, b.top(), 0, b.bottom(),
-                    (0, (255, 255, 255, int(64 + 40 * k))),
-                    (.55, (140, 215, 255, int(30 + 20 * k))),
-                    (1, (255, 255, 255, int(20 + 16 * k)))))
+                    (0, (255, 255, 255, int(52 + 36 * k))),
+                    (.55, (ar, ag, ab, int(42 + 24 * k))),
+                    (1, (ar, ag, ab, int(24 + 16 * k)))))
         p.drawPath(body)
         band = QPainterPath(QPointF(b.left() + w * .50, b.top()))
         band.lineTo(b.left() + w * .66, b.top())
         band.lineTo(b.left() + w * .40, b.bottom())
         band.lineTo(b.left() + w * .24, b.bottom())
         band.closeSubpath()
-        st(p, (255, 255, 255, int(24 + 30 * k)))
+        st(p, (255, 255, 255, int(22 + 28 * k)))
         p.drawPath(band)
         st(p, lgrad(0, b.top(), 0, b.top() + b.height() * .55,
-                    (0, (255, 255, 255, int(95 + 50 * k))),
+                    (0, (255, 255, 255, int(85 + 45 * k))),
                     (1, (255, 255, 255, 0))))
         p.drawRoundedRect(QRectF(b.left() + 2, b.top() + 1, w - 4, b.height() * .55), 11, 11)
         p.setClipping(False)
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(QBrush(lgrad(b.left(), b.top(), b.right(), b.bottom(),
-                                   (0, (255, 255, 255, 235)),
-                                   (.45, (160, 225, 255, 90)),
-                                   (1, (255, 255, 255, 175)))), 1.4))
+                                   (0, (255, 255, 255, 220)),
+                                   (.45, (ar, ag, ab, 145)),
+                                   (1, (255, 255, 255, 165)))), 1.4))
         p.drawRoundedRect(b, 13, 13)
 
 
