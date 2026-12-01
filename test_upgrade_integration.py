@@ -73,7 +73,8 @@ def test_wake_word():
     assert listener._check_wake_text("hey nova") is False
     # After resetting cooldown
     listener._last_trigger_time = 0.0
-    assert listener._check_wake_text("nova what is the weather") is True
+    assert listener._check_wake_text("nova") is False
+    assert listener._check_wake_text("hey nova what is the weather") is True
     assert listener._check_wake_text("hello assistant") is False
     print("Wake word test passed!")
 

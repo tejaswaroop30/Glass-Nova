@@ -533,7 +533,9 @@ def open_app(app: str):
         if target and target.endswith(":"):
             os.startfile(target)
         elif target == "code":
-            proc = subprocess.Popen(["code"], shell=True)
+            import shutil
+            code_exe = shutil.which("code") or "code"
+            proc = subprocess.Popen([code_exe], shell=False)
         elif isinstance(target, str) and " " in target and not Path(target).exists():
             import shlex
             args = shlex.split(target)

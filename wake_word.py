@@ -247,7 +247,7 @@ class WakeWordListener:
         if not tokens:
             return False
         joined = " ".join(tokens)
-        return "hey nova" in joined or tokens[0] == "nova"
+        return "hey nova" in joined
 
     def _extract_trailing_command(self, text: str) -> str:
         clean = (text or "").lower().replace("[unk]", " ").strip()

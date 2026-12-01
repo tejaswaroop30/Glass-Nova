@@ -411,8 +411,6 @@ class Nova(QMainWindow):
                 self.voice_state.spoken_replies = True
         if hasattr(self, '_voice_out_text'):
             self._voice_out_text()
-        if hasattr(self, '_sync_chat_voice_controls'):
-            self._sync_chat_voice_controls()
 
         # 2b. Opt-in Auto-Start Mic on Launch
         self.auto_start_mic = bool(cfg.get('auto_start_mic', False)) and not want_text_only
@@ -1593,7 +1591,8 @@ class Nova(QMainWindow):
             return
 
         self.append_log(f'[Wake Word] "Hey Nova" detected!{(" (" + trailing_cmd + ")") if trailing_cmd else ""}')
-        if hasattr(self, 'orb') and self.orb and hasattr(self.orb, 'react'):
+        # Only react if the floating bot is already visible — never force-enable the bot on wake word
+        if hasattr(self, 'orb') and self.orb and self.orb.isVisible() and hasattr(self.orb, 'react'):
             self.orb.react(2.0)
 
         # If the user spoke a direct voice-control command while conversational listening is OFF
@@ -1608,10 +1607,7 @@ class Nova(QMainWindow):
                 self._update_wake_badge(paused=False)
             return
 
-        if hasattr(self, 'companion_bridge') and self.companion_bridge:
-            self.companion_bridge.on_wake_word()
-        else:
-            self.open_main_window()
+        # Wake word turns the microphone ON without forcing the Floating Companion Bot back on
         if self.wake_listener:
             self.wake_listener.pause()
         self._update_wake_badge(paused=True)
