@@ -37,6 +37,14 @@ from nova_productivity import (
     load_calendar_ics_url, open_gmail_compose, open_google_calendar_event,
     process_meeting_notes, save_calendar_ics_url,
 )
+from nova_copilot import (
+    LectureSession, build_error_doctor_prompt, build_snap_solve_prompt,
+    detect_active_app_context, get_foreground_window_title,
+)
+from nova_workspace import (
+    FocusTimerState, launch_workspace_targets, load_workspace_modes,
+    match_workspace_voice_command,
+)
 from nova_updater import (
     APP_VERSION, RELEASES_PAGE_URL, UpdateCheckResult, DownloadResult,
     apply_verified_source_zip_update, check_for_updates, download_update_installer,
@@ -103,6 +111,11 @@ class Nova(QMainWindow):
         self._chat_search_query = ''
         self._pending_attachment: PreparedAttachment | None = None
         self._last_notes_result: MeetingNotesResult | None = None
+        self.workspace_modes = load_workspace_modes()
+        self.focus_timer = FocusTimerState()
+        self.lecture_session = LectureSession()
+        self._focus_tick_count = 0
+        self._focus_tick_timer = QTimer(self, timeout=self._on_focus_timer_tick)
         self._daily_briefing_ready.connect(self._on_daily_briefing_ready)
         self.setAcceptDrops(True)
         self._chat_timer = QTimer(self, singleShot=True, timeout=self._render_chat)
@@ -170,6 +183,12 @@ class Nova(QMainWindow):
         self.state_badge.setStyleSheet('padding:3px 10px;background:rgba(25,95,145,110);border:1px solid rgba(90,210,255,130);border-radius:10px;font-size:9pt;font-weight:600;color:#b8f4ff')
         self.state_badge.setToolTip('Current assistant runtime state')
         tb.addWidget(self.state_badge)
+        self.focus_badge = self.button('⏱ Focus', self.stop_workspace_focus)
+        self.focus_badge.setMinimumHeight(26)
+        self.focus_badge.setStyleSheet('padding:3px 10px;border-radius:10px;font-size:9pt;font-weight:700;text-align:center;')
+        self.focus_badge.setToolTip('Active Workspace Focus Timer — click to stop Focus Mode')
+        self.focus_badge.hide()
+        tb.addWidget(self.focus_badge)
         tb.addStretch(1)
         for txt, fn in (('—', self.showMinimized), ('□', self._toggle_max), ('×', self.close)):
             b = self.button(txt, fn, 'ctl'); b.setFixedSize(34, 28); tb.addWidget(b)
@@ -259,6 +278,8 @@ class Nova(QMainWindow):
         self.spotlight.clipboard_image_requested.connect(self._on_spotlight_clipboard_image)
         self.spotlight.open_chat_requested.connect(self.open_chat_page)
         self.spotlight.exit_requested.connect(self.quit_app)
+        self.spotlight.context_action_requested.connect(self._on_spotlight_context_action)
+        self.spotlight.set_app_context(detect_active_app_context(''))
         self._spotlight_shortcut = QShortcut(QKeySequence('Alt+Space'), self)
         self._spotlight_shortcut.setContext(Qt.ApplicationShortcut)
         self._spotlight_shortcut.activated.connect(self.toggle_spotlight)
@@ -291,6 +312,8 @@ class Nova(QMainWindow):
             self.chat_history.update_active_entries(getattr(self, 'chat_entries', []), persist=True)
         if hasattr(self, '_chat_timer') and self._chat_timer:
             self._chat_timer.stop()
+        if hasattr(self, '_focus_tick_timer') and self._focus_tick_timer:
+            self._focus_tick_timer.stop()
         if hasattr(self, 'spotlight') and self.spotlight is not None:
             self.spotlight.hide()
             self.spotlight.close()
@@ -477,6 +500,25 @@ class Nova(QMainWindow):
         prod_row.addWidget(self.quick_gmail_btn)
         prod_row.addWidget(self.quick_cal_btn)
         h.addLayout(prod_row)
+
+        ws_row = QHBoxLayout(); ws_row.setSpacing(8)
+        self.study_mode_btn = self.button('📚  Study Mode', lambda: self.activate_workspace_mode('study'))
+        self.coding_mode_btn = self.button('💻  Coding Mode', lambda: self.activate_workspace_mode('coding'))
+        self.chill_mode_btn = self.button('🎬  Chill Mode', lambda: self.activate_workspace_mode('chill'))
+        for b in (self.study_mode_btn, self.coding_mode_btn, self.chill_mode_btn):
+            b.setStyleSheet('text-align:center;padding:7px 10px;font-weight:600;')
+            ws_row.addWidget(b, 1)
+        h.addLayout(ws_row)
+
+        copilot_row = QHBoxLayout(); copilot_row.setSpacing(8)
+        self.error_doctor_btn = self.button('🚨  Fix Screen Error', lambda: self.run_error_doctor())
+        self.snap_solve_btn = self.button('📸  Snap-to-Solve', lambda: self.start_snap_to_solve())
+        self.lecture_mode_btn = self.button('🎙  Live Lecture Notes', self.toggle_lecture_copilot)
+        for b in (self.error_doctor_btn, self.snap_solve_btn, self.lecture_mode_btn):
+            b.setStyleSheet('text-align:center;padding:7px 10px;font-weight:600;')
+            copilot_row.addWidget(b, 1)
+        h.addLayout(copilot_row)
+
         v.addWidget(hero, 1); row = QHBoxLayout()
         self.mic_sens_overview = self._create_mic_sensitivity_widget()
         b, bv = self.panel('Activity monitor', 'Recent status messages appear here.'); self.activity = self.textbox('Assistant activity will appear here when started.'); self.activity.setMaximumHeight(115); bv.addWidget(self.activity)
@@ -1239,8 +1281,130 @@ class Nova(QMainWindow):
             return
         if not self.spotlight.isVisible():
             self.spotlight.clear_clipboard_context()
+            win_title = get_foreground_window_title()
+            self.spotlight.set_app_context(detect_active_app_context(win_title))
         self._sync_spotlight_status()
         self.spotlight.toggle_spotlight()
+
+    def _on_spotlight_context_action(self, kind: str, payload: str, window_title: str = ''):
+        if kind == 'fix_error':
+            self.run_error_doctor(window_title=window_title, from_spotlight=True)
+        elif kind == 'snap_solve':
+            self.start_snap_to_solve()
+        elif kind == 'skip_ad':
+            self._spotlight_turn_active = bool(self.send_text_message('skip youtube ad'))
+        elif kind == 'clipboard':
+            self.open_smart_clipboard_ai()
+        elif payload:
+            self._spotlight_turn_active = bool(self.send_text_message(payload))
+
+    def activate_workspace_mode(self, mode_id: str, launch_apps: bool = True):
+        mid = str(mode_id or '').strip().lower()
+        mode = self.workspace_modes.get(mid)
+        if mode is None:
+            return False
+        launched = launch_workspace_targets(mode) if launch_apps else []
+        if mode.theme_key and mode.theme_key in THEMES:
+            self.apply_ui_theme(mode.theme_key, persist=False)
+        if mode.focus_minutes > 0:
+            self.focus_timer.start(mode)
+            self._focus_tick_count = 0
+            self.focus_badge.setText(self.focus_timer.format_badge())
+            self.focus_badge.show()
+            self._focus_tick_timer.start(1000)
+        else:
+            self.stop_workspace_focus()
+        summary = f"⚡ Activated {mode.label}"
+        if mode.focus_minutes > 0:
+            summary += f" ({mode.focus_minutes} min Focus Timer started)."
+        if launched:
+            summary += f" Opened: {', '.join(launched)}."
+        self.append_log(summary)
+        self.chat_entries.append({'role': 'model', 'text': summary, 'open': False}); del self.chat_entries[:-300]
+        self._chat_dirty()
+        if hasattr(self, 'spotlight') and self.spotlight is not None and self.spotlight.isVisible():
+            self.spotlight.show_reply(summary)
+        return True
+
+    def stop_workspace_focus(self):
+        self.focus_timer.stop()
+        if hasattr(self, '_focus_tick_timer') and self._focus_tick_timer:
+            self._focus_tick_timer.stop()
+        if hasattr(self, 'focus_badge') and self.focus_badge is not None:
+            self.focus_badge.hide()
+
+    def _on_focus_timer_tick(self):
+        finished = self.focus_timer.tick()
+        if finished:
+            label = self.focus_timer.mode_label or 'Focus'
+            self.stop_workspace_focus()
+            msg = f"🎉 {label} session complete! Great work — take a short break."
+            self.append_log(msg)
+            self.chat_entries.append({'role': 'model', 'text': msg, 'open': False}); del self.chat_entries[:-300]
+            self._chat_dirty()
+            if hasattr(self, 'tray_icon') and self.tray_icon is not None:
+                self.tray_icon.showMessage('Glass Nova Focus Complete', msg, QSystemTrayIcon.Information, 5000)
+            return
+        if self.focus_timer.active and hasattr(self, 'focus_badge') and self.focus_badge is not None:
+            self.focus_badge.setText(self.focus_timer.format_badge())
+        self._focus_tick_count += 1
+        if self._focus_tick_count % 5 == 0:
+            nudge = self.focus_timer.check_distraction(get_foreground_window_title())
+            if nudge:
+                self.append_log(f'[Focus Guard] {nudge}')
+                if hasattr(self, 'tray_icon') and self.tray_icon is not None:
+                    self.tray_icon.showMessage('Glass Nova Focus Guard', nudge, QSystemTrayIcon.Information, 4500)
+
+    def run_error_doctor(self, window_title: str = '', from_spotlight: bool = False):
+        wt = window_title or get_foreground_window_title()
+        prompt = build_error_doctor_prompt(wt)
+        if from_spotlight:
+            self._spotlight_turn_active = bool(self.send_text_message(prompt))
+        else:
+            self.open_chat_page()
+            self.send_text_message(prompt)
+
+    def start_snap_to_solve(self, hint: str = ''):
+        if hasattr(self, 'spotlight') and self.spotlight is not None and self.spotlight.isVisible():
+            self.spotlight.hide()
+        prompt = build_snap_solve_prompt(hint)
+        if hasattr(self, 'point_question_input') and self.point_question_input is not None:
+            self.point_question_input.setText(prompt)
+        self.start_screen_pointing_ui()
+
+    def toggle_lecture_copilot(self):
+        if not self.lecture_session.active:
+            self.lecture_session.start('Live Lecture / Meeting')
+            if hasattr(self, 'lecture_mode_btn') and self.lecture_mode_btn is not None:
+                self.lecture_mode_btn.setText('■  Stop Lecture Notes')
+                self.lecture_mode_btn.setObjectName('primary')
+                if hasattr(self.lecture_mode_btn, '_glow_filter') and self.lecture_mode_btn._glow_filter is not None:
+                    self.lecture_mode_btn._glow_filter.set_primary(True)
+                self.lecture_mode_btn.style().unpolish(self.lecture_mode_btn)
+                self.lecture_mode_btn.style().polish(self.lecture_mode_btn)
+            self.append_log('🎙 Live Lecture Co-Pilot started — speak or chat and click Stop when done to extract notes & tasks.')
+        else:
+            res = self.lecture_session.stop()
+            if hasattr(self, 'lecture_mode_btn') and self.lecture_mode_btn is not None:
+                self.lecture_mode_btn.setText('🎙  Live Lecture Notes')
+                self.lecture_mode_btn.setObjectName('')
+                if hasattr(self.lecture_mode_btn, '_glow_filter') and self.lecture_mode_btn._glow_filter is not None:
+                    self.lecture_mode_btn._glow_filter.set_primary(False)
+                self.lecture_mode_btn.style().unpolish(self.lecture_mode_btn)
+                self.lecture_mode_btn.style().polish(self.lecture_mode_btn)
+            self._last_notes_result = res
+            lines = [f"📝 **{res.title}**"]
+            if res.summary_bullets:
+                lines.append('\n'.join(f"• {b}" for b in res.summary_bullets[:6]))
+            if res.action_items:
+                lines.append("\n✅ **Action Tasks Extracted:**\n" + '\n'.join(f"- {t}" for t in res.action_items))
+            if not res.summary_bullets and not res.action_items:
+                lines.append('No transcript captured during this session. Turn on Voice or type notes while Live Lecture Notes is active.')
+            summary_txt = '\n'.join(lines)
+            self.chat_entries.append({'role': 'model', 'text': summary_txt, 'open': False}); del self.chat_entries[:-300]
+            self._chat_dirty()
+            self.open_chat_page()
+            self.append_log(f'[Lecture Co-Pilot] Finished: {len(res.summary_bullets)} notes, {len(res.action_items)} tasks.')
 
     def _on_spotlight_submitted(self, msg: str):
         self._spotlight_turn_active = bool(self.send_text_message(msg))
@@ -2009,6 +2173,7 @@ class Nova(QMainWindow):
         t, text = ev.get('t'), str(ev.get('text', ''))
         if t == 'user':
             self._chat_stream('voice', text)
+            self._live_voice_buf = getattr(self, '_live_voice_buf', '') + text
             if hasattr(self, 'spotlight') and self.spotlight is not None and self.spotlight.isVisible():
                 self.spotlight.append_voice_prompt_chunk(text)
         elif t == 'model':
@@ -2016,6 +2181,18 @@ class Nova(QMainWindow):
             if hasattr(self, 'spotlight') and self.spotlight is not None and (self.spotlight.isVisible() or getattr(self, '_spotlight_turn_active', False)):
                 self.spotlight.append_reply_chunk(text)
         elif t == 'turn_end':
+            spoken_line = str(getattr(self, '_live_voice_buf', '') or '').strip()
+            self._live_voice_buf = ''
+            if spoken_line:
+                if hasattr(self, 'lecture_session') and self.lecture_session.active:
+                    self.lecture_session.add_chunk(spoken_line)
+                ws_cmd = match_workspace_voice_command(spoken_line)
+                if ws_cmd is not None:
+                    act, target = ws_cmd
+                    if act == 'activate':
+                        self.activate_workspace_mode(target)
+                    else:
+                        self.stop_workspace_focus()
             self._awaiting_reply = False; self._chat_close('voice'); self._chat_close('model'); self._chat_dirty()
             self._save_chat_history()
             self._spotlight_turn_active = False
@@ -2328,7 +2505,22 @@ class Nova(QMainWindow):
     # -- typed chat: sent into the SAME live session the microphone uses
     def send_text_message(self, msg: str):
         msg = str(msg or '').strip()
-        if not msg or not self.ensure_backend():
+        if not msg:
+            return False
+        if hasattr(self, 'lecture_session') and self.lecture_session.active:
+            self.lecture_session.add_chunk(msg)
+        ws_cmd = match_workspace_voice_command(msg)
+        if ws_cmd is not None:
+            act, target = ws_cmd
+            if act == 'activate':
+                self.activate_workspace_mode(target)
+            else:
+                self.stop_workspace_focus()
+                done_msg = '⏹ Stopped Focus Mode timer.'
+                self.chat_entries.append({'role': 'model', 'text': done_msg, 'open': False}); del self.chat_entries[:-300]
+                self._chat_dirty()
+            return True
+        if not self.ensure_backend():
             return False
         self._chat_close('voice'); self._chat_close('model')
         self.chat_entries.append({'role': 'you', 'text': msg, 'open': False}); del self.chat_entries[:-300]

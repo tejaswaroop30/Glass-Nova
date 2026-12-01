@@ -51,6 +51,7 @@ jobs:
           python -B test_clipboard_ai.py -v
           python -B test_productivity.py -v
           python -B test_ui_themes.py -v
+          python -B test_v2_copilot.py -v
 
       - name: Run Glass Nova integration tests
         env:

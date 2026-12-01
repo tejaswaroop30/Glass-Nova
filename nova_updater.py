@@ -28,7 +28,7 @@ import webbrowser
 import zipfile
 
 
-APP_VERSION = "1.5.0-beta"
+APP_VERSION = "2.0.0-beta"
 GITHUB_OWNER = "tejaswaroop30"
 GITHUB_REPO = "Glass-Nova"
 OFFICIAL_REPO_PREFIX = f"/{GITHUB_OWNER.lower()}/{GITHUB_REPO.lower()}/"

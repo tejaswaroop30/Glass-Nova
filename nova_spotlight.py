@@ -167,6 +167,7 @@ class SpotlightBar(QWidget):
     clipboard_image_requested = Signal(str, str)
     open_chat_requested = Signal()
     exit_requested = Signal()
+    context_action_requested = Signal(str, str, str)
 
     def __init__(self, parent=None, shortcut_label: str = "Alt + Space"):
         super().__init__(parent)
@@ -256,6 +257,23 @@ class SpotlightBar(QWidget):
         row1.addWidget(self.send_btn)
 
         card_lay.addLayout(row1)
+
+        # Row 1.5: App-Aware Context Quick-Action Pills (auto-adapts to active Windows app)
+        self.context_bar = QFrame(self.card)
+        self.context_bar.setObjectName("spotClipBar")
+        ctx_lay = QHBoxLayout(self.context_bar)
+        ctx_lay.setContentsMargins(8, 5, 8, 5)
+        ctx_lay.setSpacing(6)
+        self.ctx_app_lbl = QLabel("🎯 Desktop", self.context_bar)
+        self.ctx_app_lbl.setObjectName("spotMeta")
+        ctx_lay.addWidget(self.ctx_app_lbl)
+        self._ctx_btn_layout = QHBoxLayout()
+        self._ctx_btn_layout.setContentsMargins(0, 0, 0, 0)
+        self._ctx_btn_layout.setSpacing(5)
+        ctx_lay.addLayout(self._ctx_btn_layout, 1)
+        self._ctx_buttons: list[QPushButton] = []
+        self._active_window_title = ""
+        card_lay.addWidget(self.context_bar)
 
         # Row 2: Live status strip + Open in Chat
         row2 = QHBoxLayout()
@@ -795,6 +813,25 @@ QPushButton#spotClipActionBtn:hover {{
         self.activateWindow()
         self.input.setFocus(Qt.ActiveWindowFocusReason)
         self.input.selectAll()
+
+    def set_app_context(self, ctx):
+        """Update the App-Aware Quick-Action pills for the user's currently active Windows app."""
+        self._active_window_title = str(getattr(ctx, "window_title", "") or "")
+        label = str(getattr(ctx, "label", "Desktop") or "Desktop")
+        self.ctx_app_lbl.setText(f"🎯 {label}")
+        while self._ctx_buttons:
+            old = self._ctx_buttons.pop()
+            self._ctx_btn_layout.removeWidget(old)
+            old.deleteLater()
+        for act in getattr(ctx, "actions", ()):
+            btn = QPushButton(act.label, self.context_bar)
+            btn.setObjectName("spotClipActionBtn")
+            btn.clicked.connect(
+                lambda _=False, k=act.kind, p=act.payload, wt=self._active_window_title: self.context_action_requested.emit(k, p, wt)
+            )
+            self._ctx_btn_layout.addWidget(btn)
+            self._ctx_buttons.append(btn)
+        self.adjustSize()
 
     def toggle_spotlight(self):
         if self.isVisible():
