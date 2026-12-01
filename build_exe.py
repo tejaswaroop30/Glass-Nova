@@ -49,6 +49,8 @@ HIDDEN_IMPORTS = [
     "nova_spotlight",
     "nova_chat_history",
     "nova_attachments",
+    "nova_clipboard_ai",
+    "nova_productivity",
     "nova_updater",
     "pc_assistant",
     "comtypes",

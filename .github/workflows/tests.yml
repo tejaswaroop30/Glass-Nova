@@ -48,6 +48,8 @@ jobs:
           python -B test_spotlight.py -v
           python -B test_chat_history.py -v
           python -B test_attachments.py -v
+          python -B test_clipboard_ai.py -v
+          python -B test_productivity.py -v
 
       - name: Run Glass Nova integration tests
         env:

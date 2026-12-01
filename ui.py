@@ -29,6 +29,14 @@ from nova_attachments import (
     PreparedAttachment, build_attachment_prompt, format_attachment_size,
     prepare_attachment,
 )
+from nova_clipboard_ai import (
+    build_clipboard_prompt, prepare_clipboard_qimage_jpeg_b64, prepare_clipboard_text,
+)
+from nova_productivity import (
+    MeetingNotesResult, build_daily_briefing, fetch_ics_events_today,
+    load_calendar_ics_url, open_gmail_compose, open_google_calendar_event,
+    process_meeting_notes, save_calendar_ics_url,
+)
 from nova_updater import (
     APP_VERSION, RELEASES_PAGE_URL, UpdateCheckResult, DownloadResult,
     apply_verified_source_zip_update, check_for_updates, download_update_installer,
@@ -50,6 +58,8 @@ from ui_theme import (
 
 
 class Nova(QMainWindow):
+    _daily_briefing_ready = Signal(str)
+
     def __init__(self):
         super().__init__(None, Qt.Window | Qt.FramelessWindowHint); self.setWindowTitle(f'{APP_NAME} — Personal AI'); self.resize(1240, 800); self.setMinimumSize(980, 650)
         self.setAttribute(Qt.WA_TranslucentBackground); self.setAttribute(Qt.WA_NoSystemBackground); self.setAutoFillBackground(False)
@@ -85,6 +95,8 @@ class Nova(QMainWindow):
         self.chat_entries, self._awaiting_reply = self.chat_history.get_active_entries(), False
         self._chat_search_query = ''
         self._pending_attachment: PreparedAttachment | None = None
+        self._last_notes_result: MeetingNotesResult | None = None
+        self._daily_briefing_ready.connect(self._on_daily_briefing_ready)
         self.setAcceptDrops(True)
         self._chat_timer = QTimer(self, singleShot=True, timeout=self._render_chat)
         self.voice_output = saved_voice_out
@@ -191,6 +203,7 @@ class Nova(QMainWindow):
         tray_menu.setStyleSheet(MENU_CSS)
         tray_menu.addAction('Open Glass Nova', self.open_main_window)
         self.tray_spotlight_act = tray_menu.addAction('⚡ Quick-Ask Spotlight (Alt + Space)', self.toggle_spotlight)
+        self.tray_clipboard_act = tray_menu.addAction('📋 Smart Clipboard AI (Alt + Shift + C)', self.open_smart_clipboard_ai)
         self.tray_gesture_act = tray_menu.addAction('Hand Gesture Mouse: Off', self.toggle_hand_gesture)
         self.tray_wake_act = tray_menu.addAction('Wake Word: Active', self.toggle_wake_word)
         self.tray_voice_out_act = tray_menu.addAction('Spoken Replies: On', self.toggle_voice_output)
@@ -233,11 +246,18 @@ class Nova(QMainWindow):
         self.spotlight.mic_toggled.connect(self.toggle_voice)
         self.spotlight.spoken_reply_toggled.connect(self.toggle_voice_output)
         self.spotlight.point_screen_requested.connect(self._spotlight_point_at_screen)
+        self.spotlight.clipboard_load_requested.connect(self.open_smart_clipboard_ai)
+        self.spotlight.clipboard_action_requested.connect(self._on_spotlight_clipboard_action)
+        self.spotlight.clipboard_image_requested.connect(self._on_spotlight_clipboard_image)
         self.spotlight.open_chat_requested.connect(self.open_chat_page)
         self.spotlight.exit_requested.connect(self.quit_app)
         self._spotlight_shortcut = QShortcut(QKeySequence('Alt+Space'), self)
         self._spotlight_shortcut.setContext(Qt.ApplicationShortcut)
         self._spotlight_shortcut.activated.connect(self.toggle_spotlight)
+        self._clipboard_hotkey_label = 'Alt + Shift + C'
+        self._clipboard_shortcut = QShortcut(QKeySequence('Alt+Shift+C'), self)
+        self._clipboard_shortcut.setContext(Qt.ApplicationShortcut)
+        self._clipboard_shortcut.activated.connect(self.open_smart_clipboard_ai)
         self._global_hotkeys_registered = False
         self._register_lifecycle_components()
         QTimer.singleShot(300, self._register_win32_global_hotkeys)
@@ -432,7 +452,19 @@ class Nova(QMainWindow):
         w = QWidget(); v = QVBoxLayout(w); v.setSpacing(14); hero, h = self.panel('Welcome back', 'A calmer, clearer home for your AI assistant.')
         self.hero_orb = OrbWidget(); self.hero_orb.setMinimumHeight(240); h.addWidget(self.hero_orb, 1)
         self.big_status = QLabel('Ready when you are'); self.big_status.setAlignment(Qt.AlignCenter); self.big_status.setStyleSheet('font-size:15pt;font-weight:600'); h.addWidget(self.big_status)
-        self.overview_voice_btn = self.button('▶  Start voice assistant', self.toggle_voice, 'primary'); h.addWidget(self.overview_voice_btn); v.addWidget(hero, 1); row = QHBoxLayout()
+        self.overview_voice_btn = self.button('▶  Start voice assistant', self.toggle_voice, 'primary'); h.addWidget(self.overview_voice_btn)
+        prod_row = QHBoxLayout(); prod_row.setSpacing(8)
+        self.daily_briefing_btn = self.button('☀  Daily Briefing', self._ui_run_daily_briefing)
+        self.daily_briefing_btn.setToolTip('Get today\'s date, Google Calendar events, pending tasks, and PC health in one summary')
+        self.quick_gmail_btn = self.button('✉  Draft Gmail', self._ui_quick_gmail)
+        self.quick_gmail_btn.setToolTip('Open Gmail compose pre-filled with a subject and message')
+        self.quick_cal_btn = self.button('📅  Add Calendar Event', self._ui_quick_calendar_event)
+        self.quick_cal_btn.setToolTip('Open Google Calendar pre-filled with your new event')
+        prod_row.addWidget(self.daily_briefing_btn)
+        prod_row.addWidget(self.quick_gmail_btn)
+        prod_row.addWidget(self.quick_cal_btn)
+        h.addLayout(prod_row)
+        v.addWidget(hero, 1); row = QHBoxLayout()
         self.mic_sens_overview = self._create_mic_sensitivity_widget()
         b, bv = self.panel('Activity monitor', 'Recent status messages appear here.'); self.activity = self.textbox('Assistant activity will appear here when started.'); self.activity.setMaximumHeight(115); bv.addWidget(self.activity)
         row.addWidget(self.mic_sens_overview, 1); row.addWidget(b, 1); v.addLayout(row); return w
@@ -515,9 +547,14 @@ class Nova(QMainWindow):
         self._render_chat()
         return w
     def _tasks(self):
-        w = QWidget(); v = QVBoxLayout(w); v.setSpacing(14)
+        w = QWidget(); outer = QVBoxLayout(w); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        container = QWidget(); v = QVBoxLayout(container); v.setContentsMargins(0, 0, 6, 0); v.setSpacing(14)
+
         tp, tv = self.panel('Tasks & Reminders', 'Manage tracked goals, tasks, and scheduled reminders stored locally.')
         self.tasks_view = self.textbox('No tracked tasks yet. Add one below or ask Nova by voice.')
+        self.tasks_view.setMinimumHeight(110)
         tv.addWidget(self.tasks_view, 1)
         t_btns = QHBoxLayout()
         t_btns.addWidget(self.button('＋  Add Task', self._ui_add_task, 'primary'))
@@ -525,19 +562,185 @@ class Nova(QMainWindow):
         t_btns.addWidget(self.button('🗑  Delete Task', self._ui_delete_task))
         t_btns.addWidget(self.button('↻  Refresh', self._refresh_tasks_and_memory))
         tv.addLayout(t_btns)
-        v.addWidget(tp, 1)
+        v.addWidget(tp)
+
+        # Meeting / Class Notes -> Summary, Tasks, Gmail & Google Calendar
+        np, nv = self.panel(
+            'Meeting & Class Notes Assistant',
+            'Paste rough meeting or class notes to generate clean bullet points, save action items to Tasks, open a ready-to-send Gmail, or schedule a Google Calendar follow-up.',
+        )
+        self.notes_input = QTextEdit()
+        self.notes_input.setPlaceholderText('Paste rough meeting or class notes here… (e.g., "Project demo Friday 3pm. TODO: send slides to team. Fix login bug.")')
+        self.notes_input.setMinimumHeight(86)
+        self.notes_input.setMaximumHeight(130)
+        nv.addWidget(self.notes_input)
+        n_btns = QHBoxLayout(); n_btns.setSpacing(8)
+        self.notes_process_btn = self.button('✨  Process Notes', self._ui_process_meeting_notes, 'primary')
+        self.notes_add_tasks_btn = self.button('＋  Add Actions to Tasks', self._ui_notes_add_to_tasks)
+        self.notes_add_tasks_btn.setEnabled(False)
+        self.notes_gmail_btn = self.button('✉  Open in Gmail', self._ui_notes_open_gmail)
+        self.notes_gmail_btn.setEnabled(False)
+        self.notes_cal_btn = self.button('📅  Add to Calendar', self._ui_notes_open_calendar)
+        self.notes_cal_btn.setEnabled(False)
+        n_btns.addWidget(self.notes_process_btn)
+        n_btns.addWidget(self.notes_add_tasks_btn)
+        n_btns.addWidget(self.notes_gmail_btn)
+        n_btns.addWidget(self.notes_cal_btn)
+        nv.addLayout(n_btns)
+        self.notes_output = self.textbox('Processed summary, action items, and drafted email preview will appear here.')
+        self.notes_output.setMinimumHeight(105)
+        nv.addWidget(self.notes_output)
+        v.addWidget(np)
 
         mp, mv = self.panel('Persistent Local Memory', 'Manage approved non-sensitive facts and preferences Nova remembers across sessions.')
         self.memories_view = self.textbox('No saved memories yet. Save one below or ask Nova to remember something.')
+        self.memories_view.setMinimumHeight(96)
         mv.addWidget(self.memories_view, 1)
         m_btns = QHBoxLayout()
         m_btns.addWidget(self.button('＋  Save Memory', self._ui_add_memory, 'primary'))
         m_btns.addWidget(self.button('🗑  Forget Memory', self._ui_forget_memory))
         m_btns.addWidget(self.button('🧹  Clear All Memories', self._ui_clear_memories))
         mv.addLayout(m_btns)
-        v.addWidget(mp, 1)
+        v.addWidget(mp)
+
+        scroll.setWidget(container)
+        outer.addWidget(scroll, 1)
         QTimer.singleShot(100, self._refresh_tasks_and_memory)
         return w
+
+    # -- Daily Productivity Pack: Smart Daily Briefing, Meeting Notes, Gmail & Google Calendar
+    def _ui_run_daily_briefing(self):
+        if hasattr(self, 'daily_briefing_btn'):
+            self.daily_briefing_btn.setEnabled(False)
+            self.daily_briefing_btn.setText('☀  Loading Briefing…')
+        self.append_log('[Briefing] Building your Smart Daily Briefing…')
+
+        def _worker():
+            tasks = []
+            try:
+                import tools
+                t_res = tools.task_control(action='list')
+                if isinstance(t_res, dict) and t_res.get('ok'):
+                    tasks = t_res.get('tasks', []) or []
+            except Exception:
+                pass
+            ics_url = load_calendar_ics_url()
+            cal_events, cal_err = ([], '')
+            if ics_url:
+                cal_events, cal_err = fetch_ics_events_today(ics_url, timeout=5.0)
+            briefing = build_daily_briefing(
+                tasks=tasks,
+                calendar_events=cal_events,
+                calendar_error=cal_err,
+            )
+            self._daily_briefing_ready.emit(briefing)
+
+        threading.Thread(target=_worker, daemon=True, name='nova-daily-briefing').start()
+
+    def _on_daily_briefing_ready(self, briefing: str):
+        if hasattr(self, 'daily_briefing_btn'):
+            self.daily_briefing_btn.setEnabled(True)
+            self.daily_briefing_btn.setText('☀  Daily Briefing')
+        self._chat_close('voice'); self._chat_close('model')
+        self.chat_entries.append({'role': 'model', 'text': f'☀ Daily Briefing\n{briefing}', 'open': False})
+        del self.chat_entries[:-300]
+        self._chat_dirty()
+        self._save_chat_history()
+        self.change_page(1)
+
+    def _ui_quick_gmail(self):
+        subj, ok = QInputDialog.getText(self, 'Draft Gmail', 'Email subject (optional — leave blank for empty draft):')
+        if not ok:
+            return
+        body, ok2 = QInputDialog.getMultiLineText(self, 'Draft Gmail', 'Email message (optional):', '')
+        if not ok2:
+            return
+        ok_open, msg = open_gmail_compose(subject=subj.strip(), body=body.strip())
+        self.append_log(f'[Gmail] {msg}')
+        if not ok_open:
+            QMessageBox.warning(self, 'Gmail Compose', msg)
+
+    def _ui_quick_calendar_event(self):
+        title, ok = QInputDialog.getText(self, 'Add Google Calendar Event', 'Event title (e.g., "Project Demo" or "Math Study"):')
+        if not ok or not title.strip():
+            return
+        details, ok2 = QInputDialog.getText(self, 'Add Google Calendar Event', 'Optional notes / link:')
+        if not ok2:
+            details = ''
+        ok_open, msg = open_google_calendar_event(title=title.strip(), details=details.strip())
+        self.append_log(f'[Calendar] {msg}')
+        if not ok_open:
+            QMessageBox.warning(self, 'Google Calendar', msg)
+
+    def _ui_process_meeting_notes(self):
+        raw = self.notes_input.toPlainText().strip() if hasattr(self, 'notes_input') else ''
+        res = process_meeting_notes(raw)
+        if not res.ok:
+            self._last_notes_result = None
+            self.notes_add_tasks_btn.setEnabled(False)
+            self.notes_gmail_btn.setEnabled(False)
+            self.notes_cal_btn.setEnabled(False)
+            self.notes_output.setHtml(f'<span style="color:#ff9aa8">{html.escape(res.error)}</span>')
+            return
+        self._last_notes_result = res
+        self.notes_add_tasks_btn.setEnabled(bool(res.action_items))
+        self.notes_gmail_btn.setEnabled(True)
+        self.notes_cal_btn.setEnabled(True)
+        sum_html = ''.join(f'<li>{html.escape(b)}</li>' for b in res.summary_bullets)
+        act_html = ''.join(f'<li>{html.escape(a)}</li>' for a in res.action_items)
+        mail_html = html.escape(res.email_body).replace('\n', '<br>')
+        self.notes_output.setHtml(
+            f'<p style="margin:0 0 4px 0"><b>📌 Summary ({html.escape(res.title)}):</b></p>'
+            f'<ul style="margin:0 0 8px 18px">{sum_html}</ul>'
+            f'<p style="margin:0 0 4px 0"><b>✅ Action Items ({len(res.action_items)}):</b></p>'
+            f'<ul style="margin:0 0 8px 18px">{act_html}</ul>'
+            f'<p style="margin:0 0 4px 0"><b>✉ Drafted Follow-Up Email:</b> {html.escape(res.email_subject)}</p>'
+            f'<p style="margin:0;color:#b8e2f8;font-size:9pt">{mail_html}</p>'
+        )
+
+    def _ui_notes_add_to_tasks(self):
+        res = getattr(self, '_last_notes_result', None)
+        if not res or not res.ok or not res.action_items:
+            return
+        added = 0
+        try:
+            import tools
+            for item in res.action_items:
+                out = tools.task_control(action='add', title=item, details=f'From notes: {res.title}')
+                if isinstance(out, dict) and out.get('ok'):
+                    added += 1
+        except Exception as exc:
+            self.append_log(f'[Notes->Tasks] Error: {exc}')
+        self._refresh_tasks_and_memory()
+        self.append_log(f'[Notes] Added {added} action item(s) to Tasks.')
+        self.notes_add_tasks_btn.setEnabled(False)
+
+    def _ui_notes_open_gmail(self):
+        res = getattr(self, '_last_notes_result', None)
+        if not res or not res.ok:
+            return
+        ok_open, msg = open_gmail_compose(subject=res.email_subject, body=res.email_body)
+        self.append_log(f'[Notes->Gmail] {msg}')
+        if not ok_open:
+            QMessageBox.warning(self, 'Gmail Compose', msg)
+
+    def _ui_notes_open_calendar(self):
+        res = getattr(self, '_last_notes_result', None)
+        if not res or not res.ok:
+            return
+        details = 'Action Items:\n' + '\n'.join(f'- {a}' for a in res.action_items)
+        ok_open, msg = open_google_calendar_event(title=res.calendar_title, details=details)
+        self.append_log(f'[Notes->Calendar] {msg}')
+        if not ok_open:
+            QMessageBox.warning(self, 'Google Calendar', msg)
+
+    def _ui_save_calendar_ics(self):
+        url = self.cal_ics_input.text().strip() if hasattr(self, 'cal_ics_input') else ''
+        ok, msg = save_calendar_ics_url(url)
+        if hasattr(self, 'cal_ics_status_lbl'):
+            self.cal_ics_status_lbl.setStyleSheet('color:#6ee7b7;' if ok else 'color:#fda4af;')
+            self.cal_ics_status_lbl.setText(msg)
+        self.append_log(f'[Calendar] {msg}')
 
     def _refresh_tasks_and_memory(self):
         try:
@@ -714,6 +917,8 @@ class Nova(QMainWindow):
         pv.addWidget(self.onboarding_btn)
         self.spotlight_btn = self.button('⚡  Open Quick-Ask Spotlight (Alt + Space)', self.toggle_spotlight)
         pv.addWidget(self.spotlight_btn)
+        self.clipboard_ai_btn = self.button('📋  Smart Clipboard AI (Alt + Shift + C)', self.open_smart_clipboard_ai)
+        pv.addWidget(self.clipboard_ai_btn)
         self.orb_check = self.button(
             'Disable floating bot' if self.orb.isVisible() else 'Enable floating bot',
             self.toggle_orb)
@@ -782,6 +987,26 @@ class Nova(QMainWindow):
         off_v.addWidget(self.offline_settings_lbl)
         pv.addWidget(off_box)
         self._refresh_offline_settings(probe_ollama=False)
+
+        # Google Calendar Read-Only Feed (.ics) for Smart Daily Briefing
+        cal_box, cal_v = self.panel(
+            'Google Calendar & Mail Integration',
+            'Optional: paste your read-only Google Calendar secret .ics link so Daily Briefing shows today\'s real classes & meetings (zero OAuth needed).',
+        )
+        cal_row = QHBoxLayout(); cal_row.setSpacing(8)
+        self.cal_ics_input = QLineEdit()
+        self.cal_ics_input.setEchoMode(QLineEdit.Password)
+        self.cal_ics_input.setPlaceholderText('https://calendar.google.com/calendar/ical/.../basic.ics')
+        self.cal_ics_input.setText(load_calendar_ics_url())
+        self.cal_ics_save_btn = self.button('Save Calendar Link', self._ui_save_calendar_ics)
+        cal_row.addWidget(self.cal_ics_input, 1)
+        cal_row.addWidget(self.cal_ics_save_btn)
+        cal_v.addLayout(cal_row)
+        self.cal_ics_status_lbl = QLabel('No calendar link set yet (Daily Briefing still works with your Tasks & PC Health).' if not self.cal_ics_input.text().strip() else 'Google Calendar .ics link saved.')
+        self.cal_ics_status_lbl.setObjectName('muted')
+        self.cal_ics_status_lbl.setWordWrap(True)
+        cal_v.addWidget(self.cal_ics_status_lbl)
+        pv.addWidget(cal_box)
 
         # Security & Permissions section
         sec_box, sec_v = self.panel('Security & Permissions', 'Manage active session permissions for visual screen and desktop controls.')
@@ -924,11 +1149,62 @@ class Nova(QMainWindow):
     def toggle_spotlight(self):
         if not hasattr(self, 'spotlight') or self.spotlight is None:
             return
+        if not self.spotlight.isVisible():
+            self.spotlight.clear_clipboard_context()
         self._sync_spotlight_status()
         self.spotlight.toggle_spotlight()
 
     def _on_spotlight_submitted(self, msg: str):
         self._spotlight_turn_active = bool(self.send_text_message(msg))
+
+    def open_smart_clipboard_ai(self):
+        if not hasattr(self, 'spotlight') or self.spotlight is None:
+            return
+        cb = QApplication.clipboard()
+        raw = cb.text() if cb is not None else ''
+        prep = prepare_clipboard_text(raw)
+        self._sync_spotlight_status()
+        if prep.ok:
+            self.spotlight.set_clipboard_context(prep.text, prep.preview, prep.char_count, redacted=prep.redacted)
+            self.spotlight.show_spotlight()
+            return
+        # Also support screenshots / images on the clipboard (e.g., Win + Shift + S)
+        if cb is not None:
+            qimg = cb.image()
+            if qimg is not None and not qimg.isNull():
+                img_b64, iw, ih = prepare_clipboard_qimage_jpeg_b64(qimg)
+                if img_b64:
+                    self.spotlight.set_clipboard_image_context(img_b64, iw, ih)
+                    self.spotlight.show_spotlight()
+                    return
+        self.spotlight.clear_clipboard_context()
+        self.spotlight.show_spotlight()
+        self.spotlight.show_error(prep.error)
+
+    def _on_spotlight_clipboard_image(self, image_b64: str, prompt: str = ''):
+        if not self.ensure_backend():
+            self._spotlight_turn_active = False
+            return
+        clean_p = str(prompt or '').strip() or 'Describe and explain what is shown in this image.'
+        display_txt = f'[🖼 Clipboard Image] {clean_p}'
+        self._chat_close('voice'); self._chat_close('model')
+        self.chat_entries.append({'role': 'you', 'text': display_txt, 'open': False}); del self.chat_entries[:-300]
+        self._awaiting_reply = True; self._chat_dirty(); self.set_orb_state('thinking')
+        self._save_chat_history()
+        self._spotlight_turn_active = True
+        self.send_cmd(cmd='text_with_image', text=clean_p, image_b64=image_b64, mime_type='image/jpeg')
+
+    def _on_spotlight_clipboard_action(self, action_key: str, clip_text: str, custom_instruction: str = ''):
+        if not self.ensure_backend():
+            self._spotlight_turn_active = False
+            return
+        display_txt, backend_txt = build_clipboard_prompt(action_key, clip_text, custom_instruction)
+        self._chat_close('voice'); self._chat_close('model')
+        self.chat_entries.append({'role': 'you', 'text': display_txt, 'open': False}); del self.chat_entries[:-300]
+        self._awaiting_reply = True; self._chat_dirty(); self.set_orb_state('thinking')
+        self._save_chat_history()
+        self._spotlight_turn_active = True
+        self.send_cmd(cmd='text', text=backend_txt)
 
     def _spotlight_point_at_screen(self, question: str = ''):
         self.start_screen_pointing_ui(question=question or None)
@@ -959,10 +1235,24 @@ class Nova(QMainWindow):
                         self.tray_spotlight_act.setText('⚡ Quick-Ask Spotlight (Ctrl + Alt + Space)')
                     if hasattr(self, 'spotlight_btn') and self.spotlight_btn is not None:
                         self.spotlight_btn.setText('⚡  Open Quick-Ask Spotlight (Ctrl + Alt + Space)')
-            # Prevent double-triggering when the main window is focused and Win32 global hotkey is active
+            # ID 9004: Smart Clipboard AI — Alt + Shift + C (0x4005, 0x43), fallback Ctrl + Alt + C (0x4003, 0x43)
+            r4 = bool(user32.RegisterHotKey(hwnd, 9004, 0x4005, 0x43))
+            if r4:
+                self._clipboard_hotkey_label = 'Alt + Shift + C'
+            else:
+                r4 = bool(user32.RegisterHotKey(hwnd, 9004, 0x4003, 0x43))
+                if r4:
+                    self._clipboard_hotkey_label = 'Ctrl + Alt + C'
+                    if hasattr(self, 'tray_clipboard_act') and self.tray_clipboard_act is not None:
+                        self.tray_clipboard_act.setText('📋 Smart Clipboard AI (Ctrl + Alt + C)')
+                    if hasattr(self, 'clipboard_ai_btn') and self.clipboard_ai_btn is not None:
+                        self.clipboard_ai_btn.setText('📋  Smart Clipboard AI (Ctrl + Alt + C)')
+            # Prevent double-triggering when the main window is focused and Win32 global hotkeys are active
             if hasattr(self, '_spotlight_shortcut') and self._spotlight_shortcut is not None:
                 self._spotlight_shortcut.setEnabled(not r3)
-            self._global_hotkeys_registered = r1 or r2 or r3
+            if hasattr(self, '_clipboard_shortcut') and self._clipboard_shortcut is not None:
+                self._clipboard_shortcut.setEnabled(not r4)
+            self._global_hotkeys_registered = r1 or r2 or r3 or r4
         except Exception:
             pass
 
@@ -976,6 +1266,7 @@ class Nova(QMainWindow):
             user32.UnregisterHotKey(hwnd, 9001)
             user32.UnregisterHotKey(hwnd, 9002)
             user32.UnregisterHotKey(hwnd, 9003)
+            user32.UnregisterHotKey(hwnd, 9004)
         except Exception:
             pass
         self._global_hotkeys_registered = False
@@ -996,6 +1287,9 @@ class Nova(QMainWindow):
                         return True, 0
                     elif hk_id == 9003:
                         QTimer.singleShot(0, self.toggle_spotlight)
+                        return True, 0
+                    elif hk_id == 9004:
+                        QTimer.singleShot(0, self.open_smart_clipboard_ai)
                         return True, 0
             except Exception:
                 pass

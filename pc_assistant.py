@@ -1689,6 +1689,17 @@ class LiveManager:
             self.set_state(self._rest_state())
             return True
 
+        # Smart Daily Briefing & Google Calendar / Gmail quick voice commands (works online & offline)
+        from nova_productivity import try_handle_productivity_command
+        prod_reply = try_handle_productivity_command(raw_clean, list_tasks_fn=lambda: task_control(action="list"))
+        if prod_reply is not None:
+            emit("model", text=prod_reply)
+            emit("turn_end", interrupted=False)
+            if from_voice:
+                self._speak_offline_tts(prod_reply.replace("•", ""))
+            self.set_state(self._rest_state())
+            return True
+
         # Offline conversational greeting
         if raw_clean in ("hi", "hello", "hey", "hey nova", "nova", "are you there", "help", "offline help", "what can you do offline"):
             reply = (
@@ -1852,6 +1863,18 @@ class LiveManager:
     async def text_worker(self):
         while not self.closing:
             text = await self.text_q.get()
+            # Deterministic productivity commands (Daily Briefing, Calendar, Gmail) work reliably Online & Offline
+            from nova_productivity import try_handle_productivity_command
+            prod_reply = await asyncio.to_thread(
+                try_handle_productivity_command, text, lambda: task_control(action="list")
+            )
+            if prod_reply is not None:
+                emit("model", text=prod_reply)
+                emit("turn_end", interrupted=False)
+                if self.voice_output:
+                    self._speak_offline_tts(prod_reply.replace("•", ""))
+                self.set_state(self._rest_state())
+                continue
             # If Gemini Live is not connected right now, immediately try deterministic offline execution (0ms wait)
             if not self.ready.is_set() or self.session is None:
                 if await self._execute_offline_action(text, from_voice=False):

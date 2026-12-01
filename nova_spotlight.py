@@ -123,6 +123,25 @@ QTextBrowser#spotReply {
     font-size: 10pt;
     padding: 8px 10px;
 }
+QFrame#spotClipBar {
+    background: rgba(16, 36, 68, 210);
+    border: 1px solid rgba(98, 208, 255, 130);
+    border-radius: 12px;
+}
+QPushButton#spotClipActionBtn {
+    background: rgba(28, 56, 102, 210);
+    border: 1px solid rgba(108, 204, 255, 130);
+    border-radius: 9px;
+    color: #dff5ff;
+    font-size: 8.8pt;
+    font-weight: 600;
+    padding: 4px 10px;
+}
+QPushButton#spotClipActionBtn:hover {
+    background: rgba(45, 92, 158, 235);
+    border-color: #6ce8ff;
+    color: #ffffff;
+}
 """
 
 _STATE_DOT_COLORS = {
@@ -143,6 +162,9 @@ class SpotlightBar(QWidget):
     mic_toggled = Signal()
     spoken_reply_toggled = Signal()
     point_screen_requested = Signal(str)
+    clipboard_load_requested = Signal()
+    clipboard_action_requested = Signal(str, str, str)
+    clipboard_image_requested = Signal(str, str)
     open_chat_requested = Signal()
     exit_requested = Signal()
 
@@ -170,6 +192,11 @@ class SpotlightBar(QWidget):
         self._exit_reset_timer = QTimer(self)
         self._exit_reset_timer.setSingleShot(True)
         self._exit_reset_timer.timeout.connect(self._reset_exit_confirm)
+        self._clipboard_text = ""
+        self._clipboard_image_b64 = ""
+        self._copy_reset_timer = QTimer(self)
+        self._copy_reset_timer.setSingleShot(True)
+        self._copy_reset_timer.timeout.connect(self._reset_copy_btn)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
@@ -216,6 +243,12 @@ class SpotlightBar(QWidget):
         self.point_btn.clicked.connect(self._trigger_point_screen)
         row1.addWidget(self.point_btn)
 
+        self.clip_btn = QPushButton("📋", self.card)
+        self.clip_btn.setObjectName("spotIconBtn")
+        self.clip_btn.setToolTip("Smart Clipboard AI (Alt + Shift + C) — Analyze copied text or screenshots")
+        self.clip_btn.clicked.connect(self.clipboard_load_requested.emit)
+        row1.addWidget(self.clip_btn)
+
         self.send_btn = QPushButton("↵", self.card)
         self.send_btn.setObjectName("spotSendBtn")
         self.send_btn.setToolTip("Send message to Glass Nova")
@@ -237,6 +270,13 @@ class SpotlightBar(QWidget):
         self.shortcut_lbl.setObjectName("spotHint")
         row2.addWidget(self.shortcut_lbl)
 
+        self.copy_reply_btn = QPushButton("📋 Copy", self.card)
+        self.copy_reply_btn.setObjectName("spotLinkBtn")
+        self.copy_reply_btn.setToolTip("Copy Glass Nova's reply to your clipboard")
+        self.copy_reply_btn.setVisible(False)
+        self.copy_reply_btn.clicked.connect(self.copy_latest_reply)
+        row2.addWidget(self.copy_reply_btn)
+
         self.clear_btn = QPushButton("Clear", self.card)
         self.clear_btn.setObjectName("spotLinkBtn")
         self.clear_btn.setVisible(False)
@@ -256,6 +296,46 @@ class SpotlightBar(QWidget):
 
         card_lay.addLayout(row2)
 
+        # Row 2.5: Collapsible Smart Clipboard AI bar (hidden unless triggered via Ctrl+Shift+C or 📋)
+        self.clipboard_bar = QFrame(self.card)
+        self.clipboard_bar.setObjectName("spotClipBar")
+        cb_lay = QVBoxLayout(self.clipboard_bar)
+        cb_lay.setContentsMargins(10, 7, 10, 8)
+        cb_lay.setSpacing(6)
+
+        cb_top = QHBoxLayout()
+        cb_top.setContentsMargins(0, 0, 0, 0)
+        cb_top.setSpacing(6)
+        self.clip_preview_lbl = QLabel("", self.clipboard_bar)
+        self.clip_preview_lbl.setStyleSheet("color:#b8e6ff;font-size:8.6pt;font-weight:600;")
+        cb_top.addWidget(self.clip_preview_lbl, 1)
+        self.clip_clear_btn = QPushButton("✕", self.clipboard_bar)
+        self.clip_clear_btn.setObjectName("spotLinkBtn")
+        self.clip_clear_btn.setToolTip("Dismiss copied text")
+        self.clip_clear_btn.clicked.connect(self.clear_clipboard_context)
+        cb_top.addWidget(self.clip_clear_btn)
+        cb_lay.addLayout(cb_top)
+
+        cb_btns = QHBoxLayout()
+        cb_btns.setContentsMargins(0, 0, 0, 0)
+        cb_btns.setSpacing(6)
+        self.clip_action_btns: dict[str, QPushButton] = {}
+        for act_key, act_label in (
+            ("summarize", "✨ Summarize"),
+            ("fix_grammar", "✍ Fix Grammar"),
+            ("explain", "💡 Explain"),
+            ("reply", "💬 Draft Reply"),
+        ):
+            btn = QPushButton(act_label, self.clipboard_bar)
+            btn.setObjectName("spotClipActionBtn")
+            btn.clicked.connect(lambda _=False, k=act_key: self._run_clipboard_action(k))
+            cb_btns.addWidget(btn)
+            self.clip_action_btns[act_key] = btn
+        cb_btns.addStretch(1)
+        cb_lay.addLayout(cb_btns)
+        self.clipboard_bar.setVisible(False)
+        card_lay.addWidget(self.clipboard_bar)
+
         # Row 3: Collapsible live reply preview
         self.reply_box = QTextBrowser(self.card)
         self.reply_box.setObjectName("spotReply")
@@ -274,8 +354,101 @@ class SpotlightBar(QWidget):
         if not text:
             return
         self.input.clear()
+        if self._clipboard_image_b64:
+            img_b64 = self._clipboard_image_b64
+            self.clear_clipboard_context()
+            self.begin_prompt(f"[🖼 Clipboard Image] {text}")
+            self.clipboard_image_requested.emit(img_b64, text)
+            return
+        if self._clipboard_text:
+            clip = self._clipboard_text
+            self.clear_clipboard_context()
+            self.begin_prompt(f"[📋 {text}]")
+            self.clipboard_action_requested.emit("custom", clip, text)
+            return
         self.begin_prompt(text)
         self.submitted.emit(text)
+
+    def set_clipboard_context(self, sanitized_text: str, preview: str, char_count: int, redacted: bool = False):
+        self._clipboard_image_b64 = ""
+        self._clipboard_text = str(sanitized_text or "")
+        if not self._clipboard_text:
+            self.clear_clipboard_context()
+            return
+        note = " • secret redacted" if redacted else ""
+        self.clip_preview_lbl.setText(f'📋 Copied ({char_count} chars{note}): "{preview}"')
+        for k, btn in self.clip_action_btns.items():
+            btn.setVisible(True)
+        self.clipboard_bar.setVisible(True)
+        self.input.setPlaceholderText("Pick an action below — or type your own instruction for the copied text…")
+        self._sync_height()
+
+    def set_clipboard_image_context(self, image_b64: str, width: int, height: int):
+        self._clipboard_text = ""
+        self._clipboard_image_b64 = str(image_b64 or "")
+        if not self._clipboard_image_b64:
+            self.clear_clipboard_context()
+            return
+        self.clip_preview_lbl.setText(f"🖼 Copied Screenshot / Image ({width}×{height}) — ready for Gemini Vision")
+        for k, btn in self.clip_action_btns.items():
+            btn.setVisible(k in ("explain", "summarize"))
+        self.clipboard_bar.setVisible(True)
+        self.input.setPlaceholderText("Ask anything about this copied image — or click Explain / Summarize…")
+        self._sync_height()
+
+    def clear_clipboard_context(self):
+        self._clipboard_text = ""
+        self._clipboard_image_b64 = ""
+        self.clipboard_bar.setVisible(False)
+        self.clip_preview_lbl.setText("")
+        for btn in self.clip_action_btns.values():
+            btn.setVisible(True)
+        self.input.setPlaceholderText("Ask Glass Nova anything…  (Enter to send, Esc to close)")
+        self._sync_height()
+
+    def _run_clipboard_action(self, action_key: str):
+        if self._clipboard_image_b64:
+            img_b64 = self._clipboard_image_b64
+            custom = self.input.text().strip()
+            self.input.clear()
+            self.clear_clipboard_context()
+            prompt = custom or (
+                "Summarize the key points shown in this image."
+                if action_key == "summarize"
+                else "Describe and explain what is shown in this image."
+            )
+            self.begin_prompt(f"[🖼 Clipboard Image] {prompt}")
+            self.clipboard_image_requested.emit(img_b64, prompt)
+            return
+        clip = self._clipboard_text
+        if not clip:
+            return
+        custom = self.input.text().strip()
+        self.input.clear()
+        self.clear_clipboard_context()
+        label_map = {
+            "summarize": "✨ Summarize",
+            "fix_grammar": "✍ Fix Grammar",
+            "explain": "💡 Explain",
+            "reply": "💬 Draft Reply",
+        }
+        self.begin_prompt(f"[📋 {custom or label_map.get(action_key, action_key)}]")
+        self.clipboard_action_requested.emit(action_key, clip, custom)
+
+    def _reset_copy_btn(self):
+        self._copy_reset_timer.stop()
+        self.copy_reply_btn.setText("📋 Copy")
+
+    def copy_latest_reply(self) -> bool:
+        body = "".join(self._reply_chunks).strip()
+        if not body:
+            return False
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(body)
+        self.copy_reply_btn.setText("✓ Copied!")
+        self._copy_reset_timer.start(1800)
+        return True
 
     def _trigger_point_screen(self):
         q = self.input.text().strip()
@@ -416,16 +589,22 @@ class SpotlightBar(QWidget):
         self._reply_chunks = []
         self._reply_error = ""
         self._thinking = False
+        self._reset_copy_btn()
+        self.copy_reply_btn.setVisible(False)
         self.reply_box.clear()
         self._expand_reply_panel(False)
+
+    def _sync_height(self):
+        self.adjustSize()
+        target_w = max(560, min(650, self.width()))
+        target_h = max(102, self.sizeHint().height())
+        self.resize(target_w, target_h)
 
     def _expand_reply_panel(self, visible: bool):
         self.reply_box.setVisible(visible)
         self.clear_btn.setVisible(visible)
-        self.adjustSize()
-        target_w = max(560, min(640, self.width()))
-        target_h = max(102, self.sizeHint().height())
-        self.resize(target_w, target_h)
+        self.copy_reply_btn.setVisible(visible and bool("".join(self._reply_chunks).strip()))
+        self._sync_height()
 
     def _render_reply(self):
         parts: list[str] = []
