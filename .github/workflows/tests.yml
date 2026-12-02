@@ -44,6 +44,7 @@ jobs:
           python -B test_nus_feature_pack.py -v
           python -B test_workflows_milestone.py -v
           python -B test_installer_and_updater.py -v
+          python -B test_product_upgrades.py -v
           python -B test_onboarding.py -v
           python -B test_spotlight.py -v
           python -B test_chat_history.py -v

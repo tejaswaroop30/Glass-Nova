@@ -54,12 +54,13 @@ def _is_forbidden_index_root(p: Path) -> Optional[str]:
     home_low = str(Path.home().resolve()).lower().rstrip("\\/")
     if low == home_low:
         return f"Refusing to index the entire user profile root '{resolved}'. Please choose a specific subfolder (e.g. Documents\\MyProject)."
+    sys_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/")
     forbidden_prefixes = (
-        "c:\\windows",
-        "c:\\program files",
-        "c:\\program files (x86)",
-        "c:\\programdata",
-        str(_STATE_DIR.parent.resolve()).lower(),
+        str(Path(os.environ.get("SystemRoot") or os.environ.get("WINDIR") or f"{sys_drive}\\Windows")).lower().rstrip("\\/"),
+        str(Path(os.environ.get("ProgramFiles") or f"{sys_drive}\\Program Files")).lower().rstrip("\\/"),
+        str(Path(os.environ.get("ProgramFiles(x86)") or f"{sys_drive}\\Program Files (x86)")).lower().rstrip("\\/"),
+        str(Path(os.environ.get("ProgramData") or f"{sys_drive}\\ProgramData")).lower().rstrip("\\/"),
+        str(_STATE_DIR.parent.resolve()).lower().rstrip("\\/"),
     )
     for fp in forbidden_prefixes:
         if low == fp or low.startswith(fp + "\\"):
@@ -456,75 +457,162 @@ def _validate_safe_python_ast(code: str) -> Optional[str]:
     return None
 
 
+def _safe_factorial(n):
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0 or n > 500:
+        raise ValueError("factorial() argument must be an integer between 0 and 500 in safe sandbox.")
+    return math.factorial(n)
+
+
+def _safe_comb(n, k):
+    if not isinstance(n, int) or not isinstance(k, int) or n < 0 or k < 0 or n > 500 or k > 500:
+        raise ValueError("comb() arguments must be integers between 0 and 500 in safe sandbox.")
+    return math.comb(n, k)
+
+
+def _safe_perm(n, k=None):
+    if not isinstance(n, int) or n < 0 or n > 500 or (k is not None and (not isinstance(k, int) or k < 0 or k > 500)):
+        raise ValueError("perm() arguments must be integers between 0 and 500 in safe sandbox.")
+    return math.perm(n, k)
+
+
+def _build_safe_math_namespace():
+    from types import SimpleNamespace
+    allowed = (
+        "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+        "log", "log10", "log2", "exp", "fabs", "floor", "ceil", "trunc",
+        "pi", "e", "tau", "inf", "nan", "degrees", "radians", "gcd",
+        "hypot", "isclose", "fmod", "copysign", "isfinite", "isinf", "isnan",
+    )
+    ns = {name: getattr(math, name) for name in allowed if hasattr(math, name)}
+    ns["factorial"] = _safe_factorial
+    ns["comb"] = _safe_comb
+    ns["perm"] = _safe_perm
+    return SimpleNamespace(**ns)
+
+
+_SANDBOX_MAX_MEMORY_BYTES = 16 * 1024 * 1024  # 16 MB hard traced-memory cap per sandbox run
+_SANDBOX_MAX_TRACE_EVENTS = 150_000
+
+
+def _sandbox_process_worker(src: str, timeout_seconds: float, out_queue) -> None:
+    """Isolated child-process worker for run_safe_python with time, trace-step, and memory caps."""
+    import queue as _queue  # noqa: F401
+    import sys as _sys
+    import tracemalloc as _tracemalloc
+
+    out_buf = io.StringIO()
+    deadline = time.monotonic() + timeout_seconds
+    trace_events = 0
+
+    def _safe_print(*args, **kwargs):
+        if out_buf.tell() > 20_000:
+            raise ValueError("Stdout output exceeded safe sandbox limit (20 KB).")
+        print(*args, file=out_buf, **{k: v for k, v in kwargs.items() if k in ("sep", "end")})
+
+    def _trace_deadline(frame, event, arg):
+        nonlocal trace_events
+        trace_events += 1
+        if trace_events > _SANDBOX_MAX_TRACE_EVENTS:
+            raise _SandboxTimeout("Python sandbox timed out (exceeded maximum execution step limit).")
+        if time.monotonic() > deadline:
+            raise _SandboxTimeout(f"Python sandbox timed out after {timeout_seconds}s.")
+        if (trace_events & 63) == 0:
+            cur_mem, _ = _tracemalloc.get_traced_memory()
+            if cur_mem > _SANDBOX_MAX_MEMORY_BYTES:
+                raise MemoryError("Python sandbox exceeded safe memory limit (16 MB).")
+        return _trace_deadline
+
+    env_builtins = dict(_SAFE_BUILTINS)
+    env_builtins["print"] = _safe_print
+    safe_globals = {
+        "__builtins__": env_builtins,
+        "math": _build_safe_math_namespace(),
+        "_safe_pow": _safe_pow,
+        "_safe_mult": _safe_mult,
+        "_safe_lshift": _safe_lshift,
+    }
+    safe_locals: Dict[str, Any] = {}
+    _tracemalloc.start()
+    _sys.settrace(_trace_deadline)
+    try:
+        err = _validate_safe_python_ast(src)
+        if err:
+            out_queue.put({"ok": False, "error": err})
+            return
+        transformed_tree = _SafeMathTransformer().visit(ast.parse(src, mode="exec"))
+        ast.fix_missing_locations(transformed_tree)
+        compiled = compile(transformed_tree, "<nova_safe_python>", "exec")
+        exec(compiled, safe_globals, safe_locals)
+        cur_mem, _ = _tracemalloc.get_traced_memory()
+        if cur_mem > _SANDBOX_MAX_MEMORY_BYTES:
+            raise MemoryError("Python sandbox exceeded safe memory limit (16 MB).")
+        preview_vars = {
+            k: repr(v)[:200]
+            for k, v in safe_locals.items()
+            if not k.startswith("_") and not callable(v)
+        }
+        out_queue.put({
+            "ok": True,
+            "stdout": out_buf.getvalue().strip()[:2000],
+            "variables": preview_vars,
+        })
+    except _SandboxTimeout as exc:
+        out_queue.put({"ok": False, "error": str(exc)})
+    except Exception as exc:
+        out_queue.put({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        _sys.settrace(None)
+        _tracemalloc.stop()
+
+
 def run_safe_python(code: str, timeout_seconds: float = 2.0) -> Dict[str, Any]:
-    """Execute small, pure-Python computation snippets in a restricted AST sandbox with a strict timeout.
-    No filesystem, no network, no imports, no subprocesses, and protected against memory/CPU bombs."""
+    """Execute small, pure-Python computation snippets in an isolated, killable process sandbox."""
     src = str(code or "").strip()
     if not src:
         return _err("No Python code provided.")
     if len(src) > 4000:
         return _err("Code snippet is too long (max 4000 characters).")
-    err = _validate_safe_python_ast(src)
-    if err:
-        return _err(err)
 
-    transformed_tree = _SafeMathTransformer().visit(ast.parse(src, mode="exec"))
-    ast.fix_missing_locations(transformed_tree)
+    clamped_timeout = max(0.2, min(5.0, float(timeout_seconds)))
 
+    import multiprocessing
+    import queue as _queue
+    ctx = multiprocessing.get_context("spawn")
+    out_queue = ctx.Queue(maxsize=1)
+    proc = ctx.Process(
+        target=_sandbox_process_worker,
+        args=(src, clamped_timeout, out_queue),
+        name="NovaSafePython",
+        daemon=True,
+    )
+    proc.start()
     result_box: Dict[str, Any] = {}
-    deadline = time.monotonic() + max(0.2, min(5.0, float(timeout_seconds)))
-
-    def _worker():
-        out_buf = io.StringIO()
-
-        def _safe_print(*args, **kwargs):
-            if out_buf.tell() > 20_000:
-                raise ValueError("Stdout output exceeded safe sandbox limit (20 KB).")
-            print(*args, file=out_buf, **{k: v for k, v in kwargs.items() if k in ("sep", "end")})
-
-        def _trace_deadline(frame, event, arg):
-            if time.monotonic() > deadline:
-                raise _SandboxTimeout(f"Python sandbox timed out after {timeout_seconds}s.")
-            return _trace_deadline
-
-        env_builtins = dict(_SAFE_BUILTINS)
-        env_builtins["print"] = _safe_print
-        safe_globals = {
-            "__builtins__": env_builtins,
-            "math": math,
-            "_safe_pow": _safe_pow,
-            "_safe_mult": _safe_mult,
-            "_safe_lshift": _safe_lshift,
-        }
-        safe_locals: Dict[str, Any] = {}
-        import sys as _sys
-        _sys.settrace(_trace_deadline)
+    timed_out = False
+    try:
+        # Reliable blocking get instead of unreliable Queue.empty()
+        result_box = out_queue.get(timeout=clamped_timeout + 2.5)
+    except _queue.Empty:
+        result_box = {}
+    except Exception:
+        result_box = {}
+    finally:
+        proc.join(timeout=0.3)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(timeout=0.3)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=0.2)
+            timed_out = True
         try:
-            compiled = compile(transformed_tree, "<nova_safe_python>", "exec")
-            exec(compiled, safe_globals, safe_locals)
-            result_box["stdout"] = out_buf.getvalue().strip()[:2000]
-            # Capture non-private scalar/small results
-            preview_vars = {
-                k: repr(v)[:200]
-                for k, v in safe_locals.items()
-                if not k.startswith("_") and not callable(v)
-            }
-            result_box["variables"] = preview_vars
-            result_box["ok"] = True
-        except _SandboxTimeout as exc:
-            result_box["ok"] = False
-            result_box["error"] = str(exc)
-        except Exception as exc:
-            result_box["ok"] = False
-            result_box["error"] = f"{type(exc).__name__}: {exc}"
-        finally:
-            _sys.settrace(None)
+            out_queue.close()
+            out_queue.join_thread()
+        except Exception:
+            pass
 
-    t = threading.Thread(target=_worker, name="NovaSafePython", daemon=True)
-    t.start()
-    t.join(timeout=max(0.2, min(5.0, float(timeout_seconds))))
-    if t.is_alive():
+    if timed_out and not result_box:
         return _err(f"Python sandbox timed out after {timeout_seconds}s.")
+
     if not result_box.get("ok"):
         return _err(result_box.get("error", "Safe Python execution failed."))
 

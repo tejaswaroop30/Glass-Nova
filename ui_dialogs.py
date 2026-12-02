@@ -294,7 +294,7 @@ class MicSensitivityWidget(QFrame):
 
 class PermissionDialog(QDialog):
     def __init__(self, category: str, details: str, parent=None):
-        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.category = category
         self.details = details
@@ -344,7 +344,7 @@ class PermissionDialog(QDialog):
             details_lbl.setStyleSheet("color: #e6f7ff; font-size: 10pt; background: rgba(6, 20, 35, 160); padding: 8px; border-radius: 6px; border: 1px dashed rgba(80, 200, 255, 100);")
             pl.addWidget(details_lbl)
 
-        warn_lbl = QLabel("🎙 Voice Active: Say \"Allow\", \"Yes\", \"Allow Once\", or \"Deny\" — or click a button below.")
+        warn_lbl = QLabel('🎙 Voice Active: Say "Allow Once", "Allow for this session", or "Deny" — or click a button below.')
         warn_lbl.setWordWrap(True)
         warn_lbl.setStyleSheet("color: #a5f1ff; font-size: 9.5pt; font-weight: 600; background: rgba(20, 90, 140, 110); padding: 6px 10px; border-radius: 6px;")
         pl.addWidget(warn_lbl)
@@ -442,7 +442,7 @@ class WalkthroughHighlightOverlay(QWidget):
 class WorkflowStepConfirmDialog(QDialog):
     """Modal confirmation prompt shown before each workflow replay step. Allows Approve Step or Cancel Replay."""
     def __init__(self, step_index: int, total_steps: int, action_name: str, arguments: dict, description: str, parent=None):
-        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.approved = False
         self.cancelled = False
@@ -486,7 +486,7 @@ class WorkflowStepConfirmDialog(QDialog):
 
         btns = QHBoxLayout()
         btns.setSpacing(10)
-        approve_btn = QPushButton("✓  Approve & Execute Step")
+        approve_btn = QPushButton("✓  Approve && Execute Step")
         approve_btn.setCursor(Qt.PointingHandCursor)
         approve_btn.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(32,169,232,225), stop:1 rgba(23,85,165,232)); border: 1px solid #a0efff; font-weight: 700; border-radius: 12px; padding: 10px 14px;")
         approve_btn.clicked.connect(self._on_approve)
@@ -510,13 +510,19 @@ class WorkflowStepConfirmDialog(QDialog):
     def _on_cancel(self):
         self.approved = False
         self.cancelled = True
-        self.reject()
+        super().reject()
+
+    def reject(self):
+        """Ensure pressing Esc or closing the dialog always marks the workflow replay cancelled."""
+        self.approved = False
+        self.cancelled = True
+        super().reject()
 
 
 class WorkflowEditorDialog(QDialog):
     """Structured glass UI dialog for reviewing, reordering, editing, or deleting steps in a saved workflow."""
     def __init__(self, workflow_dict: dict, parent=None):
-        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.workflow_name = str(workflow_dict.get("name", "Untitled Workflow"))
         self.steps = [dict(s) for s in (workflow_dict.get("steps") or [])]
@@ -652,7 +658,7 @@ class WorkflowTemplatesDialog(QDialog):
     """Glass UI picker for curated, allow-listed multi-step Glass Nova workflow templates."""
 
     def __init__(self, templates: list[dict], parent=None):
-        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self._templates = list(templates or [])
         self.selected_template_id = ""
@@ -775,7 +781,7 @@ class WorkflowDebuggerDialog(QDialog):
     """Visual Workflow Debugger & Dry-Run Inspector with breakpoints and permission preflight."""
 
     def __init__(self, workflow_dict: dict, debugger_cls, parent=None):
-        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self._wf_dict = dict(workflow_dict or {})
         self._debugger_cls = debugger_cls

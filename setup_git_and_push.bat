@@ -1,4 +1,5 @@
 @echo off
+setlocal EnableDelayedExpansion
 title Glass Nova — Git & GitHub Setup
 cd /d "%~dp0"
 
@@ -56,10 +57,23 @@ echo.
 echo [4/4] Push to GitHub:
 where gh >nul 2>nul
 if %ERRORLEVEL% EQU 0 (
-    echo GitHub CLI (gh) detected!
-    set /p REPO_NAME="Enter new GitHub repository name (default: Glass-Nova): "
-    if "%REPO_NAME%"=="" set "REPO_NAME=Glass-Nova"
-    gh repo create "%REPO_NAME%" --private --source=. --remote=origin --push
+    echo GitHub CLI ^(gh^) detected!
+    set "REPO_NAME="
+    set /p "REPO_NAME=Enter new GitHub repository name (default: Glass-Nova): "
+    if "!REPO_NAME!"=="" set "REPO_NAME=Glass-Nova"
+    echo !REPO_NAME!| findstr /R "^[A-Za-z0-9._-][A-Za-z0-9._-]*$" >nul
+    if errorlevel 1 (
+        echo ERROR: Invalid repository name "!REPO_NAME!". Use only letters, numbers, dots, hyphens, or underscores.
+        pause
+        exit /b 1
+    )
+    gh repo create "!REPO_NAME!" --private --source=. --remote=origin --push
+    if errorlevel 1 (
+        echo.
+        echo ERROR: GitHub CLI failed to create or push "!REPO_NAME!". Check gh auth status and try again.
+        pause
+        exit /b 1
+    )
     echo.
     echo Done! Your repository is live on GitHub.
     pause
@@ -69,15 +83,22 @@ if %ERRORLEVEL% EQU 0 (
 echo.
 echo Enter your GitHub repository URL (for example: https://github.com/YOUR_USERNAME/Glass-Nova.git)
 echo (If you haven't created an empty repo on GitHub yet, create one at https://github.com/new first)
-set /p REMOTE_URL="GitHub Remote URL (or press Enter to skip remote push for now): "
+set "REMOTE_URL="
+set /p "REMOTE_URL=GitHub Remote URL (or press Enter to skip remote push for now): "
 
-if not "%REMOTE_URL%"=="" (
+if not "!REMOTE_URL!"=="" (
     git remote remove origin >nul 2>nul
-    git remote add origin "%REMOTE_URL%"
+    git remote add origin "!REMOTE_URL!"
     git branch -M main
     git push -u origin main
+    if errorlevel 1 (
+        echo.
+        echo ERROR: git push failed for !REMOTE_URL!. Check your credentials and remote URL.
+        pause
+        exit /b 1
+    )
     echo.
-    echo Successfully pushed Glass Nova to %REMOTE_URL% !
+    echo Successfully pushed Glass Nova to !REMOTE_URL! !
 ) else (
     echo.
     echo Local Git repository is initialized and committed on branch 'main'.

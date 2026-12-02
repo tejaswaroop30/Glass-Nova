@@ -18,6 +18,7 @@ from nova_copilot import (
     build_snap_solve_prompt,
     detect_active_app_context,
     match_nova_ui_voice_command,
+    parse_voice_confirmation,
 )
 from nova_workspace import (
     FocusTimerState,
@@ -125,6 +126,67 @@ class V2CopilotHelpersTests(unittest.TestCase):
         self.assertIsNone(match_nova_ui_voice_command("open chat gpt"))
         self.assertIsNone(match_nova_ui_voice_command("open windows settings"))
         self.assertIsNone(match_nova_ui_voice_command("open system settings"))
+        self.assertIsNone(match_nova_ui_voice_command("change windows theme to dark"))
+        self.assertIsNone(match_nova_ui_voice_command("system dark mode"))
+        self.assertIsNone(match_nova_ui_voice_command("open pc settings"))
+        self.assertIsNone(match_nova_ui_voice_command("What is the dark theme?"))
+        self.assertIsNone(match_nova_ui_voice_command("Do you have a pink theme?"))
+        self.assertEqual(match_nova_ui_voice_command("make Nova's background dark"), ("theme", "black"))
+
+    def test_voice_confirmation_refusals_never_approve(self):
+        from pc_assistant import _parse_voice_perm_decision
+
+        self.assertEqual(parse_voice_confirmation("Yes."), "approve")
+        self.assertEqual(parse_voice_confirmation("approve"), "approve")
+        self.assertEqual(parse_voice_confirmation("I do not approve"), "cancel")
+        self.assertEqual(parse_voice_confirmation("I wouldn't approve"), "cancel")
+        self.assertEqual(parse_voice_confirmation("I cannot confirm that"), "cancel")
+        self.assertEqual(parse_voice_confirmation("never allow"), "cancel")
+        self.assertEqual(parse_voice_confirmation("don't proceed"), "cancel")
+        self.assertEqual(parse_voice_confirmation("no cancel"), "cancel")
+        self.assertIsNone(parse_voice_confirmation("delete screen.png"))
+        self.assertIsNone(parse_voice_confirmation("yes I saw that movie yesterday"))
+        self.assertIsNone(parse_voice_confirmation("okay what time is it"))
+
+        # Security permission parser refusals must never grant access
+        self.assertEqual(_parse_voice_perm_decision("I cannot allow for this session"), "deny")
+        self.assertEqual(_parse_voice_perm_decision("I disallow this action"), "deny")
+        self.assertEqual(_parse_voice_perm_decision("I wouldn't allow once"), "deny")
+        self.assertIsNone(_parse_voice_perm_decision("Should I allow once?"))
+        self.assertIsNone(_parse_voice_perm_decision("Should I allow once"))
+        self.assertIsNone(_parse_voice_perm_decision("Can you allow for this session?"))
+        self.assertIsNone(_parse_voice_perm_decision("I wonder if I should allow once"))
+        self.assertEqual(_parse_voice_perm_decision("allow once"), "allow_once")
+        self.assertEqual(_parse_voice_perm_decision("allow for this session"), "allow_session")
+        self.assertEqual(_parse_voice_perm_decision("allow once for this document"), "allow_once")
+
+    def test_sandbox_memory_and_factorial_limits(self):
+        from nova_local_knowledge import run_safe_python
+        ok_res = run_safe_python("print(math.factorial(6))")
+        self.assertTrue(ok_res["ok"])
+        self.assertEqual(ok_res["stdout"], "720")
+
+        huge_fact = run_safe_python("print(math.factorial(10**9))")
+        self.assertFalse(huge_fact["ok"])
+
+        mem_bomb = run_safe_python("a = [[0] * 50000 for _ in range(200)]", timeout_seconds=1.5)
+        self.assertFalse(mem_bomb["ok"])
+
+    def test_non_c_drive_protected_paths_and_portable_spec(self):
+        import tools_files
+        import nova_local_knowledge
+        with patch.dict(os.environ, {"SystemDrive": "D:", "SystemRoot": "D:\\Windows", "ProgramFiles": "D:\\Program Files"}):
+            self.assertTrue(tools_files._is_protected_path(Path("D:\\Windows\\System32\\cmd.exe")))
+            self.assertIsNotNone(nova_local_knowledge._is_forbidden_index_root(Path("D:\\Program Files\\SomeApp")))
+
+        spec_text = (Path(__file__).resolve().parent / "GlassNova.spec").read_text(encoding="utf-8")
+        self.assertNotIn("C:/Users/", spec_text)
+        self.assertIn("SPECPATH", spec_text)
+
+        import build_exe
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(build_exe, "ROOT", Path(td)):
+                self.assertEqual(build_exe.build(check_only=True), 1)
 
 
 class V2CopilotUiTests(unittest.TestCase):

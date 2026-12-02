@@ -90,21 +90,41 @@ def _resolve_path(path: str):
     return Path(os.path.expandvars(os.path.expanduser(raw)))
 
 
+def _get_windows_protected_prefixes() -> tuple[str, ...]:
+    """Derive protected Windows OS/system directories dynamically from environment variables (supports non-C: drives)."""
+    sys_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/")
+    raw_dirs = [
+        os.environ.get("SystemRoot") or os.environ.get("WINDIR") or f"{sys_drive}\\Windows",
+        os.environ.get("ProgramFiles") or f"{sys_drive}\\Program Files",
+        os.environ.get("ProgramFiles(x86)") or f"{sys_drive}\\Program Files (x86)",
+        os.environ.get("ProgramData") or f"{sys_drive}\\ProgramData",
+        f"{sys_drive}\\$Recycle.Bin",
+        f"{sys_drive}\\System Volume Information",
+    ]
+    seen = []
+    for d in raw_dirs:
+        norm = str(Path(d)).lower().rstrip("\\/")
+        if norm and norm not in seen:
+            seen.append(norm)
+    return tuple(seen)
+
+
 def _is_protected_path(p: Path) -> str:
     """Return a non-empty reason string if 'p' (resolved through symlinks and '..') is a protected OS/root/app path."""
     try:
         resolved = p.resolve()
     except Exception:
         return "Invalid or unresolvable path."
-    # Block drive roots like C:\
+    # Block drive roots like C:\ or D:\
     if resolved.parent == resolved:
         return f"Refusing operation on drive root '{resolved}'."
     low = str(resolved).lower().rstrip("\\/")
+    sys_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/").lower()
     home_low = str(Path.home().resolve()).lower().rstrip("\\/")
     appdata_low = str(Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")).resolve()).lower().rstrip("\\/")
     localapp_low = str(Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")).resolve()).lower().rstrip("\\/")
     app_root_low = str(Path(__file__).resolve().parent).lower().rstrip("\\/")
-    protected_roots = {home_low, "c:\\users", appdata_low, localapp_low, app_root_low}
+    protected_roots = {home_low, f"{sys_drive}\\users", appdata_low, localapp_low, app_root_low}
     if getattr(sys, "frozen", False):
         exe_dir_low = str(Path(sys.executable).resolve().parent).lower().rstrip("\\/")
         meipass_low = str(Path(getattr(sys, "_MEIPASS", exe_dir_low)).resolve()).lower().rstrip("\\/")
@@ -113,18 +133,12 @@ def _is_protected_path(p: Path) -> str:
         if low == exe_dir_low or low.startswith(exe_dir_low + "\\"):
             return f"Refusing operation inside Glass Nova installation directory '{resolved}'."
 
+    if low == app_root_low or low.startswith(app_root_low + "\\"):
+        return f"Refusing operation inside Glass Nova application directory '{resolved}'."
     if low in protected_roots:
         return f"Refusing operation on protected root directory '{resolved}'."
 
-    protected_prefixes = (
-        "c:\\windows",
-        "c:\\program files",
-        "c:\\program files (x86)",
-        "c:\\programdata",
-        "c:\\$recycle.bin",
-        "c:\\system volume information",
-    )
-    for pref in protected_prefixes:
+    for pref in _get_windows_protected_prefixes():
         if low == pref or low.startswith(pref + "\\"):
             return f"Refusing operation inside protected Windows system directory '{resolved}'."
     return ""
@@ -169,12 +183,18 @@ def rename_file(path: str, new_name: str):
         return _err("File modification permission was denied.")
     try:
         src = _resolve_path(path)
+        guard_src = _is_protected_path(src)
+        if guard_src:
+            return _err(guard_src)
         if not src.exists():
             return _err(f"That file or folder does not exist: {src}")
         name = Path(str(new_name).strip().strip('"')).name
         if not name:
             return _err("Please provide a new name.")
         dest = src.with_name(name)
+        guard_dest = _is_protected_path(dest)
+        if guard_dest:
+            return _err(guard_dest)
         if dest.exists():
             return _err(f"A file or folder with that name already exists: {dest}")
         src.rename(dest)
@@ -190,10 +210,16 @@ def copy_file(source: str, destination: str):
         import shutil
         src = _resolve_path(source)
         dst = _resolve_path(destination)
+        guard_src = _is_protected_path(src)
+        if guard_src:
+            return _err(guard_src)
         if not src.exists():
             return _err(f"The source does not exist: {src}")
         if dst.exists() and dst.is_dir():
             dst = dst / src.name
+        guard_dst = _is_protected_path(dst)
+        if guard_dst:
+            return _err(guard_dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
             if dst.exists():
@@ -215,10 +241,16 @@ def move_file(source: str, destination: str):
         import shutil
         src = _resolve_path(source)
         dst = _resolve_path(destination)
+        guard_src = _is_protected_path(src)
+        if guard_src:
+            return _err(guard_src)
         if not src.exists():
             return _err(f"The source does not exist: {src}")
         if dst.exists() and dst.is_dir():
             dst = dst / src.name
+        guard_dst = _is_protected_path(dst)
+        if guard_dst:
+            return _err(guard_dst)
         if dst.exists():
             return _err(f"The destination already exists: {dst}")
         dst.parent.mkdir(parents=True, exist_ok=True)

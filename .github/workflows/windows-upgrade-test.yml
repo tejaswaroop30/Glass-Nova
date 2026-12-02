@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       from_version:
-        description: "Baseline Glass Nova version to install first"
+        description: "Baseline Inno Setup .exe version (v1.2.0-beta+ ship as Source ZIP)"
         required: true
-        default: "2.0.0-beta"
+        default: "1.1.0-beta"
       from_sha256:
-        description: "Expected SHA-256 of baseline installer"
+        description: "Expected SHA-256 of baseline Inno Setup .exe installer"
         required: true
         default: "CD9EBD5409CF1AFB7922DAC6C05AFFB7C383FDF49B3C88F09C00E8CA70D8D4D3"
       to_version:
-        description: "Target Glass Nova version to upgrade to"
+        description: "Target Inno Setup .exe version to upgrade to (must be newer than baseline)"
         required: true
         default: "1.1.1-beta"
       to_sha256:

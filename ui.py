@@ -40,7 +40,7 @@ from nova_productivity import (
 from nova_copilot import (
     LectureSession, build_error_doctor_prompt, build_snap_solve_prompt,
     detect_active_app_context, get_foreground_window_title,
-    match_nova_ui_voice_command,
+    match_nova_ui_voice_command, parse_voice_confirmation,
 )
 from nova_workspace import (
     FocusTimerState, launch_workspace_targets, load_workspace_modes,
@@ -327,6 +327,12 @@ class Nova(QMainWindow):
         for dlg in list(getattr(self, '_active_perm_dialogs', {}).values()):
             dlg.reject()
         self._active_perm_dialogs.clear()
+        if getattr(self, '_active_wf_confirm_dlg', None) is not None:
+            try:
+                self._active_wf_confirm_dlg._on_cancel()
+            except Exception:
+                pass
+            self._active_wf_confirm_dlg = None
         if hasattr(self, 'walkthrough_overlay') and self.walkthrough_overlay:
             self.walkthrough_overlay.hide_target()
             self.walkthrough_overlay.close()
@@ -1410,7 +1416,7 @@ class Nova(QMainWindow):
             self.open_chat_page()
             self.append_log(f'[Lecture Co-Pilot] Finished: {len(res.summary_bullets)} notes, {len(res.action_items)} tasks.')
 
-    def handle_nova_ui_voice_command(self, text: str) -> bool:
+    def handle_nova_ui_voice_command(self, text: str, silent_chat: bool = False) -> bool:
         """Execute a natural voice/chat command that controls Glass Nova's own theme, tab, bot, glass, or Co-Pilot."""
         hit = match_nova_ui_voice_command(text)
         if hit is None:
@@ -1458,8 +1464,9 @@ class Nova(QMainWindow):
             reply = '🎙 Live Lecture Notes is already off.'
         if reply:
             self.append_log(reply)
-            self.chat_entries.append({'role': 'model', 'text': reply, 'open': False}); del self.chat_entries[:-300]
-            self._chat_dirty()
+            if not silent_chat:
+                self.chat_entries.append({'role': 'model', 'text': reply, 'open': False}); del self.chat_entries[:-300]
+                self._chat_dirty()
             if hasattr(self, 'spotlight') and self.spotlight is not None and self.spotlight.isVisible():
                 self.spotlight.show_reply(reply)
         return True
@@ -2240,6 +2247,15 @@ class Nova(QMainWindow):
         if t == 'user':
             self._chat_stream('voice', text)
             self._live_voice_buf = getattr(self, '_live_voice_buf', '') + text
+            wf_dlg = getattr(self, '_active_wf_confirm_dlg', None)
+            if wf_dlg is not None and wf_dlg.isVisible() and not getattr(self, '_active_perm_dialogs', None):
+                decision = parse_voice_confirmation(self._live_voice_buf)
+                if decision == 'cancel':
+                    self._live_voice_buf = ''
+                    wf_dlg._on_cancel()
+                elif decision == 'approve':
+                    self._live_voice_buf = ''
+                    wf_dlg._on_approve()
             if hasattr(self, 'spotlight') and self.spotlight is not None and self.spotlight.isVisible():
                 self.spotlight.append_voice_prompt_chunk(text)
         elif t == 'model':
@@ -2260,7 +2276,7 @@ class Nova(QMainWindow):
                     else:
                         self.stop_workspace_focus()
                 else:
-                    self.handle_nova_ui_voice_command(spoken_line)
+                    self.handle_nova_ui_voice_command(spoken_line, silent_chat=True)
             self._awaiting_reply = False; self._chat_close('voice'); self._chat_close('model'); self._chat_dirty()
             self._save_chat_history()
             self._spotlight_turn_active = False
@@ -2406,6 +2422,14 @@ class Nova(QMainWindow):
             self._on_workflow_state_event(ev)
         elif t == 'workflow_step_request':
             QTimer.singleShot(0, lambda e=dict(ev): self._on_workflow_step_request(e))
+        elif t == 'workflow_step_closed':
+            rid = ev.get('id')
+            dlg = getattr(self, '_active_wf_confirm_dlg', None)
+            if dlg is not None and (rid is None or rid == getattr(self, '_active_wf_confirm_id', None)):
+                try:
+                    dlg.reject()
+                except Exception:
+                    pass
         elif t == 'workflow_replay_status':
             st = ev.get('status')
             wf_name = ev.get('name', 'Workflow')
@@ -2436,6 +2460,16 @@ class Nova(QMainWindow):
         if self._out_raw.strip(): self._handle_line(self._out_raw.decode('utf-8', 'replace').strip()); self._out_raw = b''
         crashed = not self._stopping and not self._fatal_shown and code not in (0, None)
         self.backend_state, self.mic_on, self.mic_starting, self._awaiting_reply = 'stopped', False, False, False; self._pending.clear()
+        if getattr(self, '_active_wf_confirm_dlg', None) is not None:
+            try:
+                self._active_wf_confirm_dlg.reject()
+            except Exception:
+                pass
+        for dlg in list(getattr(self, '_active_perm_dialogs', {}).values()):
+            try:
+                dlg.reject()
+            except Exception:
+                pass
         self._voice_btn_text(); self._refresh_status(); self.set_orb_state('idle'); self.append_log('Assistant stopped.')
         if crashed: self._chat_error(f'The assistant stopped unexpectedly (exit code {code}). Your next message will start it again. See Settings → logs for details.')
         else: self._chat_dirty()
@@ -3419,13 +3453,31 @@ class Nova(QMainWindow):
 
     def _on_workflow_step_request(self, ev: dict):
         req_id = ev.get('id')
+        # Guard against stacking duplicate confirmation popups while one is already open
+        if getattr(self, '_active_wf_confirm_dlg', None) is not None:
+            self.send_cmd(
+                cmd='workflow_step_response',
+                id=req_id,
+                approved=False,
+                cancelled=True,
+            )
+            return
         step_idx = int(ev.get('step', 1))
         total = int(ev.get('total', 1))
         act = str(ev.get('action', ''))
         args = ev.get('arguments') or {}
         desc = str(ev.get('description', ''))
         dlg = WorkflowStepConfirmDialog(step_idx, total, act, args, desc, self)
-        dlg.exec()
+        self._live_voice_buf = ''
+        self._active_wf_confirm_id = req_id
+        self._active_wf_confirm_dlg = dlg
+        QTimer.singleShot(0, lambda d=dlg: (d.raise_(), d.activateWindow()) if d.isVisible() else None)
+        try:
+            dlg.exec()
+        finally:
+            self._active_wf_confirm_dlg = None
+            self._active_wf_confirm_id = None
+            self._live_voice_buf = ''
         self.send_cmd(
             cmd='workflow_step_response',
             id=req_id,
@@ -3454,6 +3506,8 @@ class Nova(QMainWindow):
 
 
 def main():
+    import multiprocessing
+    multiprocessing.freeze_support()
     if '--backend' in sys.argv:
         import asyncio
         import pc_assistant
@@ -3480,4 +3534,7 @@ def main():
         sys.exit(app.exec())   # native handle must exist before DWM calls
     finally:
         guard.release()
-if __name__ == '__main__': main()
+if __name__ == '__main__':
+    import multiprocessing
+    multiprocessing.freeze_support()
+    main()

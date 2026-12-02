@@ -177,7 +177,7 @@ Glass Nova is designed around **fail-closed permission enforcement**:
 
 ## Testing
 
-Glass Nova includes 9 automated test suites verified on every push via GitHub Actions (`.github/workflows/tests.yml`):
+Glass Nova includes 19 automated test suites verified on every push via GitHub Actions (`.github/workflows/tests.yml`):
 
 ```powershell
 # Syntax check across all Python modules
@@ -190,8 +190,18 @@ Glass Nova includes 9 automated test suites verified on every push via GitHub Ac
 .venv\Scripts\python.exe -B test_website.py -v
 .venv\Scripts\python.exe -B test_nus_feature_pack.py -v
 .venv\Scripts\python.exe -B test_workflows_milestone.py -v
-.venv\Scripts\python.exe -B test_screen_interaction.py -v
+.venv\Scripts\python.exe -B test_installer_and_updater.py -v
+.venv\Scripts\python.exe -B test_product_upgrades.py -v
+.venv\Scripts\python.exe -B test_onboarding.py -v
+.venv\Scripts\python.exe -B test_spotlight.py -v
+.venv\Scripts\python.exe -B test_chat_history.py -v
+.venv\Scripts\python.exe -B test_attachments.py -v
+.venv\Scripts\python.exe -B test_clipboard_ai.py -v
+.venv\Scripts\python.exe -B test_productivity.py -v
+.venv\Scripts\python.exe -B test_ui_themes.py -v
+.venv\Scripts\python.exe -B test_v2_copilot.py -v
 .venv\Scripts\python.exe -B test_upgrade_integration.py
+.venv\Scripts\python.exe -B test_screen_interaction.py -v
 .venv\Scripts\python.exe -B test_pipeline_e2e.py
 ```
 
@@ -223,7 +233,7 @@ No. Glass Nova is built specifically for Windows 10/11 and relies on native Win3
 ## Current Limitations
 
 - **Windows-only**: Not cross-platform for macOS or Linux.
-- **Beta Release Format**: `v1.0.0-beta` is published as a beginner-friendly Windows Source + One-Click Launcher ZIP (requires Python 3.11/3.12 once) to avoid Windows 11 Smart App Control blocks on unsigned `.exe` binaries; signed `.exe` installers / auto-updaters are not yet provided.
+- **Beta Release Format**: `v2.0.0-beta` is published as a beginner-friendly Windows Source + One-Click Launcher ZIP (requires Python 3.11+ once) with a built-in SHA-256 verified 1-Click In-App Source ZIP Updater to avoid Windows 11 Smart App Control blocks on unsigned `.exe` binaries.
 - **Offline AI Hardware**: Instant 0 ms offline commands and SAPI speech run on any Windows PC, while optional local Ollama chat/vision requires sufficient RAM/VRAM (CPU-only fallback is available in Settings).
 - **Large modules**: `pc_assistant.py` and `desktop_agent.py` still contain core orchestration loops that can be further modularized over time.
 

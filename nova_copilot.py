@@ -212,21 +212,40 @@ _PAGE_ALIASES: dict[str, str] = {
 
 def match_nova_ui_voice_command(text: str) -> Tuple[str, str] | None:
     """Match natural voice/text commands to control Glass Nova's own themes, tabs, bot, glass, and Co-Pilot tools."""
-    low = re.sub(r"[^\w\s]", " ", str(text or "").strip().lower())
+    raw = str(text or "").strip()
+    if not raw or raw.endswith("?"):
+        return None
+    low = re.sub(r"[^\w\s]", " ", raw.lower())
     low = re.sub(r"\s+", " ", low).strip()
     if not low:
         return None
 
-    # 1. Theme switching (requires a theme/mode/color cue so normal sentences like 'black shirt' never false-trigger)
-    if any(cue in low for cue in ("theme", "color", "colour", "mode", "switch to", "change to", "make it", "turn it")):
+    # Never treat questions as UI commands (e.g. 'What is the dark theme?', 'How do I change theme?')
+    if re.match(r"^(what|why|how|which|where|when|who|is|are|do|does|did|can|could|would|explain|tell me about)\b", low):
+        return None
+
+    # Never hijack OS/PC commands (e.g. 'Windows dark mode', 'system theme', 'PC settings')
+    if re.search(r"\b(windows|system|pc|laptop)\b", low) or (
+        re.search(r"\bcomputer\b", low) and "computer tools" not in low
+    ):
+        return None
+
+    # 1. Theme switching (requires explicit command intent or direct 2-word '<color> theme/mode')
+    has_theme_cmd = bool(re.search(r"\b(change|switch|set|make|turn|use|enable|apply)\b", low))
+    is_direct_theme = bool(re.fullmatch(r"(?:nova\s+)?[a-z]+\s+(?:theme|mode)", low))
+    if (has_theme_cmd and any(cue in low for cue in ("theme", "color", "colour", "mode", "background", "appearance", "switch to", "change to", "make it", "turn it"))) or is_direct_theme:
         for word, tkey in _THEME_ALIASES.items():
             if re.search(rf"\b{word}\b", low):
-                # Avoid colliding with 'dark/light' unrelated phrases unless theme/mode/switch/change is explicit
-                if word in ("dark", "light") and not any(c in low for c in ("theme", "mode", "switch to", "change to")):
+                # Avoid colliding with 'dark/light' unrelated phrases unless theme/mode/background/switch/change is explicit
+                if word in ("dark", "light") and not any(c in low for c in ("theme", "mode", "background", "appearance", "switch to", "change to")):
                     continue
                 return ("theme", tkey)
 
     # 2. Page / Tab navigation (avoid hijacking 'open task manager' or 'open chat gpt')
+    if any(p in low for p in ("chat and voice", "chart and voice", "chat voice")):
+        return ("page", "chat")
+    if any(p in low for p in ("tasks and memory", "task and memory")):
+        return ("page", "tasks")
     m_page = re.search(
         r"\b(?:go to|open|show|switch to)\s+(?:nova\s+)?(computer tools|overview|home|chat|tasks|memory|memories|tools|settings|setting|preferences)\b(?!\s+(?:manager|gpt|bar|app))",
         low,
@@ -260,4 +279,38 @@ def match_nova_ui_voice_command(text: str) -> Tuple[str, str] | None:
     if any(p in low for p in ("stop lecture notes", "stop live lecture", "stop meeting notes")):
         return ("lecture_stop", "")
 
+    return None
+
+
+_CONFIRM_REFUSAL_WORDS = frozenset({
+    "no", "not", "never", "cannot", "can't", "cant", "don't", "dont",
+    "won't", "wont", "wouldn't", "wouldnt", "shouldn't", "shouldnt",
+    "couldn't", "couldnt", "didn't", "didnt", "doesn't", "doesnt",
+    "cancel", "stop", "deny", "denied", "disallow", "disallowed",
+    "forbid", "abort", "refuse", "decline", "reject", "nope", "nah", "without",
+})
+_CONFIRM_EXACT_APPROVALS = frozenset({
+    "yes", "yes please", "yes approve", "yes confirm", "yes allow", "yes proceed",
+    "approve", "approved", "approve step", "approve it", "approve this",
+    "confirm", "confirmed", "confirm step", "confirm it",
+    "allow", "allow once", "allow it", "proceed",
+})
+
+
+def parse_voice_confirmation(text: str) -> str | None:
+    """Parse a spoken response to an active workflow confirmation dialog.
+
+    Negations/refusals always win (e.g. 'I wouldn't approve' -> 'cancel').
+    Approval requires a short, explicit affirmative phrase — never an arbitrary long sentence.
+    """
+    raw = str(text or "").strip().lower().replace("’", "'")
+    tokens = re.findall(r"[a-z']+", raw)
+    if not tokens:
+        return None
+    words = set(tokens)
+    if (words & _CONFIRM_REFUSAL_WORDS) or any(w.endswith("n't") for w in words):
+        return "cancel"
+    joined = " ".join(tokens)
+    if joined in _CONFIRM_EXACT_APPROVALS:
+        return "approve"
     return None

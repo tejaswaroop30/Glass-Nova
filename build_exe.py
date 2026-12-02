@@ -129,6 +129,24 @@ def build(check_only: bool = False, make_zip: bool = True) -> int:
     data_entries = collect_data_entries()
     cmd = build_command()
     if check_only:
+        import importlib.util
+        required_files = ["ui.py", "pc_assistant.py", "hand_landmarker.task", ".env.example", "README.md"]
+        required_dirs = ["assets"]
+        missing_paths = [f for f in required_files if not (ROOT / f).is_file()]
+        missing_paths += [d for d in required_dirs if not (ROOT / d).is_dir()]
+        missing_imports = []
+        for mod in HIDDEN_IMPORTS:
+            try:
+                if importlib.util.find_spec(mod) is None:
+                    missing_imports.append(mod)
+            except Exception:
+                missing_imports.append(mod)
+        if missing_paths or missing_imports:
+            if missing_paths:
+                print(f"ERROR: Missing required package paths: {', '.join(missing_paths)}", file=sys.stderr)
+            if missing_imports:
+                print(f"ERROR: Unresolved hidden imports: {', '.join(missing_imports)}", file=sys.stderr)
+            return 1
         print(f"Verified build_exe.py: {len(data_entries)} data entries, {len(HIDDEN_IMPORTS)} hidden imports.")
         return 0
 

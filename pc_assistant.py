@@ -166,9 +166,11 @@ def _request_step_approval_from_ui(step_index: int, total_steps: int, action_nam
         arguments=arguments,
         description=description,
     )
-    ev.wait(timeout=120.0)
+    signaled = ev.wait(timeout=120.0)
     with _pending_step_approvals_lock:
         entry = _pending_step_approvals.pop(req_id, {})
+    if not signaled:
+        emit("workflow_step_closed", id=req_id)
     return bool(entry.get("approved", False))
 
 
@@ -234,14 +236,32 @@ def _parse_voice_perm_decision(text: str):
     - Defaults explicit approvals to 'allow_once'; requires explicit session phrasing for 'allow_session'."""
     if not text:
         return None
-    clean = " ".join(text.lower().replace("'", "").replace(",", " ").replace(".", " ").split())
+    raw_low = text.lower().replace("’", "'")
+    clean = " ".join(raw_low.replace("'", "").replace(",", " ").replace(".", " ").split())
     tokens = [t for t in clean.split() if t != "[unk]"]
     if not tokens:
         return None
     joined = " ".join(tokens)
     words = set(tokens)
-    if words & {"deny", "no", "nope", "cancel", "reject", "stop", "dont", "not", "never"}:
+    _refusals = {
+        "deny", "denied", "disallow", "disallowed", "forbid", "forbidden",
+        "refuse", "decline", "reject", "no", "nope", "nah", "cancel", "stop",
+        "abort", "dont", "not", "never", "cannot", "cant", "wont", "wouldnt",
+        "shouldnt", "couldnt", "didnt", "doesnt", "isnt", "arent", "hasnt",
+        "havent", "hadnt", "mustnt", "neednt", "without",
+    }
+    import re as _re
+    if (words & _refusals) or bool(_re.search(r"\b[a-z]+n't\b", raw_low)):
         return "deny"
+    # A question or conditional is not consent, even if it contains a supported
+    # phrase such as "allow once". ASR often omits punctuation, so check words too.
+    _question_or_conditional_words = {
+        "can", "could", "should", "would", "do", "does", "did", "is", "are",
+        "am", "will", "may", "might", "what", "why", "how", "when", "where",
+        "who", "whom", "which", "whether", "if",
+    }
+    if "?" in raw_low or words & _question_or_conditional_words:
+        return None
     if any(p in joined for p in (
         "allow for this session", "allow for session", "allow session",
         "approve for this session", "approve for session", "grant for this session",
@@ -2541,9 +2561,10 @@ def _stdin_reader(loop, cmd_q):
                 if _active_workflow_player is not None:
                     _active_workflow_player.cancel()
                 with _pending_step_approvals_lock:
-                    for info in _pending_step_approvals.values():
+                    for rid, info in list(_pending_step_approvals.items()):
                         info["approved"] = False
                         info["event"].set()
+                        emit("workflow_step_closed", id=rid)
                 continue
 
             if msg.get("cmd") == "mic_sensitivity":

@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -77,10 +79,30 @@ class ScreenPointingTests(unittest.TestCase):
         self.assertEqual(results, ["Screen access was not approved."])
 
     def test_capture_region_jpeg_captures_only_selected_rectangle(self):
-        from screen_agent import capture_region_jpeg
+        import ctypes
+        import screen_agent
         from PIL import Image
         import io
-        data = capture_region_jpeg((20, 20, 160, 120))
+        full_screen = Image.new("RGB", (400, 300), color=(40, 90, 140))
+        full_screen_bytes = io.BytesIO()
+        full_screen.save(full_screen_bytes, format="PNG")
+        fake_windll = SimpleNamespace(
+            user32=SimpleNamespace(GetDC=lambda _device: 0),
+            gdi32=SimpleNamespace(),
+        )
+        with patch.object(screen_agent, "ensure_dpi_awareness"), \
+             patch.object(screen_agent.ImageGrab, "grab", side_effect=OSError("No desktop in unit test")), \
+             patch.object(
+                 screen_agent,
+                 "capture_screen_with_metadata",
+                 return_value={
+                     "bytes": full_screen_bytes.getvalue(),
+                     "screen_width": 400,
+                     "screen_height": 300,
+                 },
+             ), \
+             patch.object(ctypes, "windll", fake_windll, create=True):
+            data = screen_agent.capture_region_jpeg((20, 20, 160, 120))
         self.assertTrue(data and len(data) > 100)
         im = Image.open(io.BytesIO(data))
         self.assertEqual(im.size, (160, 120))
