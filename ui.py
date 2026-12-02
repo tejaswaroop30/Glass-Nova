@@ -139,6 +139,9 @@ class Nova(QMainWindow):
         if self.orb is None:
             self.bot_kind = 'mechanical'; self.settings.setValue('bot_kind', self.bot_kind)
             self.orb = self._make_bot('mechanical')
+        self.show_companion = str(self.settings.value('show_companion', 'true')).strip().lower() != 'false'
+        if not self.show_companion and self.orb is not None:
+            self.orb.hide()
         self.companion_bridge = CompanionBridge(
             show_companion=self._show_companion_only,
             hide_companion=self._hide_companion_only,
@@ -436,6 +439,8 @@ class Nova(QMainWindow):
                     self._bot_text()
 
         show_comp = bool(cfg.get('show_companion', True))
+        self.show_companion = show_comp
+        self.settings.setValue('show_companion', 'true' if show_comp else 'false')
         if hasattr(self, 'orb') and self.orb is not None:
             if show_comp:
                 self.orb.show()
@@ -2092,8 +2097,12 @@ class Nova(QMainWindow):
         except Exception as e: self._bot_error = f'{type(e).__name__}: {e}'; return None
         if hasattr(b, 'open_requested'): b.open_requested.connect(self.open_main_window)
         if hasattr(b, 'exit_requested'): b.exit_requested.connect(self.quit_app)
-        if hasattr(b, 'hidden'): b.hidden.connect(lambda: self._sync_setting_switch('orb', False))
+        if hasattr(b, 'hidden'): b.hidden.connect(self._on_orb_hidden_by_user)
         self.bots[kind] = b; return b
+    def _on_orb_hidden_by_user(self):
+        self.show_companion = False
+        self.settings.setValue('show_companion', 'false')
+        self._sync_setting_switch('orb', False)
     def _bot_text(self):
         self.bot_btn.setText(f"{BOT_NAMES[self.bot_kind]}  ▾")
     def choose_bot(self):
@@ -2104,6 +2113,7 @@ class Nova(QMainWindow):
     def set_bot(self, kind):
         if kind not in BOT_NAMES or kind == self.bot_kind: return
         old = self.orb
+        was_visible = bool(old.isVisible())
         centre = old.pos() + QPoint(old.width() // 2, old.height() // 2)
         new = self._make_bot(kind)
         if new is None:
@@ -2113,14 +2123,19 @@ class Nova(QMainWindow):
         self.orb, self.bot_kind = new, kind
         self.settings.setValue('bot_kind', kind)
         new.set_assistant_state(self.assistant_state)
-        new.show_bot()
-        if centre: new.move(centre - QPoint(new.width() // 2, new.height() // 2))
-        if hasattr(new, 'ensure_on_screen'): new.ensure_on_screen()
-        self._sync_setting_switch('orb', True)
+        if was_visible:
+            new.show_bot()
+            if centre: new.move(centre - QPoint(new.width() // 2, new.height() // 2))
+            if hasattr(new, 'ensure_on_screen'): new.ensure_on_screen()
+        else:
+            new.hide()
+        self._sync_setting_switch('orb', was_visible)
         self._bot_text()
 
     def toggle_orb(self):
         on = not self.orb.isVisible()
+        self.show_companion = on
+        self.settings.setValue('show_companion', 'true' if on else 'false')
         if hasattr(self, 'companion_bridge') and self.companion_bridge:
             self.companion_bridge.show() if on else self.companion_bridge.hide()
         else:
