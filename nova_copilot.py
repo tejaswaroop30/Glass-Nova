@@ -190,3 +190,74 @@ class LectureSession:
         self.active = False
         raw = self.get_raw_transcript()
         return process_meeting_notes(raw, title_hint=self.title)
+
+
+_THEME_ALIASES: dict[str, str] = {
+    "cyan": "cyan", "blue": "cyan", "ocean": "cyan",
+    "violet": "violet", "purple": "violet",
+    "rose": "rose", "pink": "rose",
+    "amber": "amber", "gold": "amber", "orange": "amber", "yellow": "amber",
+    "white": "white", "light": "white",
+    "black": "black", "dark": "black",
+}
+
+_PAGE_ALIASES: dict[str, str] = {
+    "overview": "overview", "home": "overview",
+    "chat": "chat", "voice": "chat",
+    "tasks": "tasks", "task": "tasks", "memory": "tasks", "memories": "tasks",
+    "tools": "tools", "computer tools": "tools",
+    "settings": "settings", "setting": "settings", "preferences": "settings",
+}
+
+
+def match_nova_ui_voice_command(text: str) -> Tuple[str, str] | None:
+    """Match natural voice/text commands to control Glass Nova's own themes, tabs, bot, glass, and Co-Pilot tools."""
+    low = re.sub(r"[^\w\s]", " ", str(text or "").strip().lower())
+    low = re.sub(r"\s+", " ", low).strip()
+    if not low:
+        return None
+
+    # 1. Theme switching (requires a theme/mode/color cue so normal sentences like 'black shirt' never false-trigger)
+    if any(cue in low for cue in ("theme", "color", "colour", "mode", "switch to", "change to", "make it", "turn it")):
+        for word, tkey in _THEME_ALIASES.items():
+            if re.search(rf"\b{word}\b", low):
+                # Avoid colliding with 'dark/light' unrelated phrases unless theme/mode/switch/change is explicit
+                if word in ("dark", "light") and not any(c in low for c in ("theme", "mode", "switch to", "change to")):
+                    continue
+                return ("theme", tkey)
+
+    # 2. Page / Tab navigation (avoid hijacking 'open task manager' or 'open chat gpt')
+    m_page = re.search(
+        r"\b(?:go to|open|show|switch to)\s+(?:nova\s+)?(computer tools|overview|home|chat|tasks|memory|memories|tools|settings|setting|preferences)\b(?!\s+(?:manager|gpt|bar|app))",
+        low,
+    )
+    if m_page:
+        return ("page", _PAGE_ALIASES[m_page.group(1)])
+
+    # 3. Floating Companion Bot visibility & style
+    if re.search(r"\b(?:show|enable|turn on|open)\s+(?:the\s+)?(?:floating\s+)?(?:companion\s+)?bot\b", low):
+        return ("bot_show", "")
+    if re.search(r"\b(?:hide|disable|turn off|close)\s+(?:the\s+)?(?:floating\s+)?(?:companion\s+)?bot\b", low):
+        return ("bot_hide", "")
+    if any(k in low for k in ("bot", "companion")):
+        for kw, kind in (("ghost", "ghost"), ("cloudy", "cloudy"), ("cloud", "cloudy"), ("pet", "pet"), ("painter", "pet"), ("robot", "mechanical"), ("mechanical", "mechanical")):
+            if re.search(rf"\b{kw}\b", low):
+                return ("bot_kind", kind)
+
+    # 4. Glass style (Frosted / Clear)
+    if re.search(r"\b(frosted|frost)\s+glass\b", low):
+        return ("glass", "frost")
+    if re.search(r"\b(clear|transparent)\s+glass\b", low):
+        return ("glass", "clear")
+
+    # 5. v2.0 Co-Pilot shortcuts
+    if any(p in low for p in ("fix this error", "fix screen error", "check this error", "diagnose error")):
+        return ("error_doctor", "")
+    if any(p in low for p in ("snap to solve", "solve this on screen", "solve screen question")):
+        return ("snap_solve", "")
+    if any(p in low for p in ("start lecture notes", "start live lecture", "start meeting notes")):
+        return ("lecture_start", "")
+    if any(p in low for p in ("stop lecture notes", "stop live lecture", "stop meeting notes")):
+        return ("lecture_stop", "")
+
+    return None

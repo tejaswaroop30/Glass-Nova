@@ -17,6 +17,7 @@ from nova_copilot import (
     build_error_doctor_prompt,
     build_snap_solve_prompt,
     detect_active_app_context,
+    match_nova_ui_voice_command,
 )
 from nova_workspace import (
     FocusTimerState,
@@ -105,6 +106,26 @@ class V2CopilotHelpersTests(unittest.TestCase):
         self.assertEqual(match_workspace_voice_command("stop focus mode"), ("stop", ""))
         self.assertIsNone(match_workspace_voice_command("what is the weather"))
 
+    def test_nova_ui_voice_commands_and_false_positive_guard(self):
+        self.assertEqual(match_nova_ui_voice_command("change theme to black"), ("theme", "black"))
+        self.assertEqual(match_nova_ui_voice_command("switch theme to pink"), ("theme", "rose"))
+        self.assertEqual(match_nova_ui_voice_command("light mode"), ("theme", "white"))
+        self.assertEqual(match_nova_ui_voice_command("go to settings"), ("page", "settings"))
+        self.assertEqual(match_nova_ui_voice_command("open computer tools"), ("page", "tools"))
+        self.assertEqual(match_nova_ui_voice_command("hide floating bot"), ("bot_hide", ""))
+        self.assertEqual(match_nova_ui_voice_command("show bot"), ("bot_show", ""))
+        self.assertEqual(match_nova_ui_voice_command("switch bot to ghost"), ("bot_kind", "ghost"))
+        self.assertEqual(match_nova_ui_voice_command("clear glass"), ("glass", "clear"))
+        self.assertEqual(match_nova_ui_voice_command("fix this error"), ("error_doctor", ""))
+        self.assertEqual(match_nova_ui_voice_command("snap to solve"), ("snap_solve", ""))
+        # False-positive safety: normal conversation & OS commands must NOT be hijacked
+        self.assertIsNone(match_nova_ui_voice_command("I bought a black shirt today"))
+        self.assertIsNone(match_nova_ui_voice_command("turn off the dark lamp"))
+        self.assertIsNone(match_nova_ui_voice_command("open task manager"))
+        self.assertIsNone(match_nova_ui_voice_command("open chat gpt"))
+        self.assertIsNone(match_nova_ui_voice_command("open windows settings"))
+        self.assertIsNone(match_nova_ui_voice_command("open system settings"))
+
 
 class V2CopilotUiTests(unittest.TestCase):
     def setUp(self):
@@ -146,6 +167,16 @@ class V2CopilotUiTests(unittest.TestCase):
                     self.assertIn("database assignment", win.lecture_session.get_raw_transcript())
                     win.toggle_lecture_copilot()
                     self.assertFalse(win.lecture_session.active)
+
+                    # Full voice control of Nova's own theme and pages
+                    self.assertTrue(win.handle_nova_ui_voice_command("change theme to pink"))
+                    self.assertEqual(win.theme_key, "rose")
+                    self.assertTrue(win.handle_nova_ui_voice_command("switch to black theme"))
+                    self.assertEqual(win.theme_key, "black")
+                    self.assertTrue(win.handle_nova_ui_voice_command("go to settings"))
+                    self.assertEqual(win.stack.currentIndex(), 4)
+                    self.assertTrue(win.handle_nova_ui_voice_command("go to overview"))
+                    self.assertEqual(win.stack.currentIndex(), 0)
                 finally:
                     win._force_quit = True
                     win.lifecycle.shutdown_all()

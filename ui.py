@@ -40,6 +40,7 @@ from nova_productivity import (
 from nova_copilot import (
     LectureSession, build_error_doctor_prompt, build_snap_solve_prompt,
     detect_active_app_context, get_foreground_window_title,
+    match_nova_ui_voice_command,
 )
 from nova_workspace import (
     FocusTimerState, launch_workspace_targets, load_workspace_modes,
@@ -1404,6 +1405,60 @@ class Nova(QMainWindow):
             self.open_chat_page()
             self.append_log(f'[Lecture Co-Pilot] Finished: {len(res.summary_bullets)} notes, {len(res.action_items)} tasks.')
 
+    def handle_nova_ui_voice_command(self, text: str) -> bool:
+        """Execute a natural voice/chat command that controls Glass Nova's own theme, tab, bot, glass, or Co-Pilot."""
+        hit = match_nova_ui_voice_command(text)
+        if hit is None:
+            return False
+        action, arg = hit
+        reply = ''
+        if action == 'theme':
+            self.apply_ui_theme(arg, persist=True)
+            reply = f"🎨 Switched Glass Nova theme to {THEMES[arg]['label']}."
+        elif action == 'page':
+            idx_map = {'overview': 0, 'chat': 1, 'tasks': 2, 'tools': 3, 'settings': 4}
+            idx = idx_map.get(arg, 0)
+            self.open_main_window()
+            self.change_page(idx)
+            reply = f"📂 Opened {arg.title()}."
+        elif action == 'bot_show':
+            if not self.orb.isVisible():
+                self.toggle_orb()
+            reply = '🤖 Floating Companion Bot is now visible.'
+        elif action == 'bot_hide':
+            if self.orb.isVisible():
+                self.toggle_orb()
+            reply = '🤖 Floating Companion Bot is now hidden.'
+        elif action == 'bot_kind':
+            self.set_bot(arg)
+            reply = f"🤖 Switched Companion Bot to {BOT_NAMES.get(arg, arg)}."
+        elif action == 'glass':
+            if self.glass_mode != arg:
+                self.cycle_glass()
+            reply = f"✨ Switched glass style to {'Frosted blur' if arg == 'frost' else 'Clear'}."
+        elif action == 'error_doctor':
+            self.run_error_doctor()
+            return True
+        elif action == 'snap_solve':
+            self.start_snap_to_solve()
+            return True
+        elif action == 'lecture_start':
+            if not self.lecture_session.active:
+                self.toggle_lecture_copilot()
+            reply = '🎙 Live Lecture Notes started.'
+        elif action == 'lecture_stop':
+            if self.lecture_session.active:
+                self.toggle_lecture_copilot()
+                return True
+            reply = '🎙 Live Lecture Notes is already off.'
+        if reply:
+            self.append_log(reply)
+            self.chat_entries.append({'role': 'model', 'text': reply, 'open': False}); del self.chat_entries[:-300]
+            self._chat_dirty()
+            if hasattr(self, 'spotlight') and self.spotlight is not None and self.spotlight.isVisible():
+                self.spotlight.show_reply(reply)
+        return True
+
     def _on_spotlight_submitted(self, msg: str):
         self._spotlight_turn_active = bool(self.send_text_message(msg))
 
@@ -2189,6 +2244,8 @@ class Nova(QMainWindow):
                         self.activate_workspace_mode(target)
                     else:
                         self.stop_workspace_focus()
+                else:
+                    self.handle_nova_ui_voice_command(spoken_line)
             self._awaiting_reply = False; self._chat_close('voice'); self._chat_close('model'); self._chat_dirty()
             self._save_chat_history()
             self._spotlight_turn_active = False
@@ -2515,6 +2572,8 @@ class Nova(QMainWindow):
                 done_msg = '⏹ Stopped Focus Mode timer.'
                 self.chat_entries.append({'role': 'model', 'text': done_msg, 'open': False}); del self.chat_entries[:-300]
                 self._chat_dirty()
+            return True
+        if self.handle_nova_ui_voice_command(msg):
             return True
         if not self.ensure_backend():
             return False
