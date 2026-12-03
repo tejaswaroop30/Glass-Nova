@@ -47,6 +47,8 @@ HIDDEN_IMPORTS = [
     "nova_workflows",
     "nova_onboarding",
     "nova_spotlight",
+    "nova_copilot",
+    "nova_workspace",
     "nova_chat_history",
     "nova_attachments",
     "nova_clipboard_ai",
@@ -102,6 +104,8 @@ def build_command() -> list[str]:
         "--noconfirm",
         "--clean",
         "--windowed",
+        "--specpath",
+        str(ROOT / "build"),
         "--name",
         "GlassNova",
     ]

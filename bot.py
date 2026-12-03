@@ -121,7 +121,13 @@ class DesktopBot(QWidget):
         self._last_cur = QPoint(-1, -1)
         self._timer = QTimer(self, interval=33, timeout=self._tick)
         self._click = QTimer(self, singleShot=True, timeout=lambda: self.react(1.5))
-        QGuiApplication.instance().screenRemoved.connect(lambda *_: QTimer.singleShot(600, self.ensure_on_screen))
+        self._screen_timer = QTimer(self, singleShot=True, timeout=self.ensure_on_screen)
+        app_inst = QGuiApplication.instance()
+        if app_inst is not None:
+            app_inst.screenRemoved.connect(self._on_screen_removed)
+
+    def _on_screen_removed(self, *_):
+        self._screen_timer.start(600)
 
     # -- size controls
     def set_bot_scale(self, scale):
@@ -176,8 +182,10 @@ class DesktopBot(QWidget):
     def show_bot(self):
         if not self._placed:
             self._placed = True
-            g = QGuiApplication.primaryScreen().availableGeometry()
-            self.move(g.right() - self.W - 20, g.bottom() - self.H - 30)
+            scr = QGuiApplication.primaryScreen()
+            if scr is not None:
+                g = scr.availableGeometry()
+                self.move(g.right() - self.width() - 20, g.bottom() - self.height() - 30)
             try:
                 x, y = map(int, str(self.settings.value('bot_pos', '')).split(','))
                 if self._on_screen(QPoint(x, y)):
@@ -189,21 +197,24 @@ class DesktopBot(QWidget):
 
     # -- position / monitors
     def _area(self, pt):
-        s = QGuiApplication.screenAt(pt)
-        self._geo = s.availableGeometry() if s else (self._geo or QGuiApplication.primaryScreen().availableGeometry())
+        s = QGuiApplication.screenAt(pt) or QGuiApplication.primaryScreen()
+        if s is not None:
+            self._geo = s.availableGeometry()
         return self._geo
 
     def _clamp_pos(self, pos, ref):
         g = self._area(ref)
-        return QPoint(cl(pos.x(), g.left() - 14, g.right() - self.W + 15), cl(pos.y(), g.top() - 14, g.bottom() - self.H + 15))
+        if g is None:
+            return pos
+        return QPoint(cl(pos.x(), g.left() - 14, g.right() - self.width() + 15), cl(pos.y(), g.top() - 14, g.bottom() - self.height() + 15))
 
     def _on_screen(self, pos):
-        c = pos + QPoint(self.W // 2, self.H // 2)
+        c = pos + QPoint(self.width() // 2, self.height() // 2)
         return any(s.availableGeometry().contains(c) for s in QGuiApplication.screens())
 
     def ensure_on_screen(self):
         if not self._on_screen(self.pos()):
-            c = self.pos() + QPoint(self.W // 2, self.H // 2)
+            c = self.pos() + QPoint(self.width() // 2, self.height() // 2)
             self._geo = None
             self._area(c)
             self.move(self._clamp_pos(self.pos(), c))
@@ -312,11 +323,12 @@ class DesktopBot(QWidget):
         cur = QCursor.pos()
         if cur != self._last_cur:
             self._last_cur, self._last_move = cur, now
-        cx, cy = self.x() + self.W / 2, self.y() + self.H / 2
-        dx, dy = cur.x() - cx, cur.y() - (cy - 22)
+        cx, cy = self.x() + self.width() / 2, self.y() + self.height() / 2
+        sc = max(0.5, float(self.bot_scale))
+        dx, dy = cur.x() - cx, cur.y() - (cy - 22 * sc)
         dist = math.hypot(dx, dy)
         self._near = dist < (340 if self._near else 280)
-        hover = not self._menu_open and ((cur.x() - cx) / 72) ** 2 + ((cur.y() - cy + 2) / 102) ** 2 <= 1
+        hover = not self._menu_open and ((cur.x() - cx) / (72 * sc)) ** 2 + ((cur.y() - cy + 2 * sc) / (102 * sc)) ** 2 <= 1
         if hover and not self._hover:
             self._bv, self._blink = -110.0, 0.0
         self._hover = hover

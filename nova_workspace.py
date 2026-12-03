@@ -228,15 +228,27 @@ class FocusTimerState:
 
 def match_workspace_voice_command(text: str) -> Optional[Tuple[str, str]]:
     """Detect voice/text commands for Workspace Modes & Focus Timer."""
-    low = re.sub(r"\s+", " ", str(text or "").strip().lower())
+    raw = str(text or "").strip()
+    low = re.sub(r"\s+", " ", raw.lower()).strip(" .!,")
     if not low:
         return None
-    if any(p in low for p in ("stop focus", "end focus", "stop study mode", "stop coding mode", "exit focus mode", "cancel focus timer")):
+    # Questions are never mode-activation commands
+    if "?" in raw or re.match(r"^(?:what|why|how|when|where|who|which|is|are|can|could|would|should|do|does|tell me about)\b", low):
+        return None
+    if any(p in low for p in (
+        "stop focus", "end focus", "stop study mode", "stop coding mode", "stop chill mode",
+        "stop relax mode", "exit focus mode", "exit study mode", "exit coding mode", "exit chill mode",
+        "cancel focus timer", "turn off study mode", "turn off coding mode", "turn off chill mode",
+        "turn off focus", "disable study mode", "disable coding mode", "disable chill mode",
+    )):
         return ("stop", "")
-    if re.search(r"\b(start|enter|enable|switch to|open|turn on)?\s*study mode\b", low):
+    # Negations like "don't start study mode" must not activate a mode
+    if re.search(r"\b(?:don'?t|do not|never|not|disable|turn off|stop|exit|cancel)\b", low):
+        return None
+    if re.search(r"^(?:(?:hey\s+)?nova\s+)?(?:(?:start|enter|enable|switch to|open|turn on|activate)\s+)?study mode$", low):
         return ("activate", "study")
-    if re.search(r"\b(start|enter|enable|switch to|open|turn on)?\s*(coding|dev|developer) mode\b", low):
+    if re.search(r"^(?:(?:hey\s+)?nova\s+)?(?:(?:start|enter|enable|switch to|open|turn on|activate)\s+)?(?:coding|dev|developer) mode$", low):
         return ("activate", "coding")
-    if re.search(r"\b(start|enter|enable|switch to|open|turn on)?\s*(chill|relax) mode\b", low):
+    if re.search(r"^(?:(?:hey\s+)?nova\s+)?(?:(?:start|enter|enable|switch to|open|turn on|activate)\s+)?(?:chill|relax) mode$", low):
         return ("activate", "chill")
     return None

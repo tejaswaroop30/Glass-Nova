@@ -137,6 +137,7 @@ class V2CopilotHelpersTests(unittest.TestCase):
         from pc_assistant import _parse_voice_perm_decision
 
         self.assertEqual(parse_voice_confirmation("Yes."), "approve")
+        self.assertEqual(parse_voice_confirmation("Yes.aprove"), "approve")
         self.assertEqual(parse_voice_confirmation("approve"), "approve")
         self.assertEqual(parse_voice_confirmation("I do not approve"), "cancel")
         self.assertEqual(parse_voice_confirmation("I wouldn't approve"), "cancel")
@@ -241,12 +242,48 @@ class V2CopilotUiTests(unittest.TestCase):
                     self.assertEqual(win.stack.currentIndex(), 4)
                     self.assertTrue(win.handle_nova_ui_voice_command("go to overview"))
                     self.assertEqual(win.stack.currentIndex(), 0)
+                    # SpotlightBar.show_reply must work without AttributeError
+                    win.spotlight.show_reply("Theme switched cleanly.")
+                    self.assertIn("Theme switched cleanly.", win.spotlight.reply_box.toPlainText())
                 finally:
                     win._force_quit = True
                     win.lifecycle.shutdown_all()
                     win.close()
                     win.deleteLater()
                     self.app.processEvents()
+
+    def test_full_audit_critical_regressions(self):
+        import hashlib
+        import zipfile
+        import tempfile
+        from pathlib import Path
+        from nova_updater import verify_installer_file
+        from nova_workspace import match_workspace_voice_command
+        from nova_local_knowledge import run_safe_python
+
+        # C1: Source-ZIP .part file must verify as a ZIP archive, not fail PE header check
+        with tempfile.TemporaryDirectory() as td:
+            part_zip = Path(td) / "GlassNova-Windows-Source-Launcher.zip.part"
+            with zipfile.ZipFile(part_zip, "w") as zf:
+                zf.writestr("GlassNova/ui.py", "# ok\n")
+            sha = hashlib.sha256(part_zip.read_bytes()).hexdigest()
+            ok, got_sha, err = verify_installer_file(part_zip, expected_sha256=sha, expected_size=part_zip.stat().st_size)
+            self.assertTrue(ok, f"Expected .zip.part to verify cleanly, got err={err}")
+            self.assertEqual(got_sha.upper(), sha.upper())
+
+        # H14: Workspace voice command must not activate on questions or stop/negation phrases
+        self.assertIsNone(match_workspace_voice_command("What is study mode?"))
+        self.assertIsNone(match_workspace_voice_command("don't start coding mode"))
+        self.assertEqual(match_workspace_voice_command("stop chill mode"), ("stop", ""))
+        self.assertEqual(match_workspace_voice_command("turn off coding mode"), ("stop", ""))
+        self.assertEqual(match_workspace_voice_command("study mode"), ("activate", "study"))
+
+        # H23: Safe Python sandbox must support recursion AND block AugAssign memory bombs
+        rec_res = run_safe_python("def fact(n):\n    return 1 if n <= 1 else n * fact(n - 1)\nprint(fact(6))")
+        self.assertTrue(rec_res["ok"], rec_res)
+        self.assertEqual(rec_res.get("stdout"), "720")
+        bomb_res = run_safe_python("s = 'a'\ns *= 100000000")
+        self.assertFalse(bomb_res["ok"])
 
 
 if __name__ == "__main__":

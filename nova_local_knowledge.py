@@ -423,6 +423,33 @@ class _SafeMathTransformer(ast.NodeTransformer):
             )
         return node
 
+    def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST:
+        self.generic_visit(node)
+        helper = None
+        if isinstance(node.op, ast.Pow):
+            helper = "_safe_pow"
+        elif isinstance(node.op, ast.Mult):
+            helper = "_safe_mult"
+        elif isinstance(node.op, ast.LShift):
+            helper = "_safe_lshift"
+        if helper is not None and isinstance(node.target, ast.Name):
+            load_target = ast.copy_location(ast.Name(id=node.target.id, ctx=ast.Load()), node.target)
+            call_node = ast.copy_location(
+                ast.Call(func=ast.Name(id=helper, ctx=ast.Load()), args=[load_target, node.value], keywords=[]),
+                node,
+            )
+            return ast.copy_location(ast.Assign(targets=[node.target], value=call_node), node)
+        if helper is not None and isinstance(node.target, ast.Subscript):
+            import copy
+            load_sub = copy.deepcopy(node.target)
+            load_sub.ctx = ast.Load()
+            call_node = ast.copy_location(
+                ast.Call(func=ast.Name(id=helper, ctx=ast.Load()), args=[load_sub, node.value], keywords=[]),
+                node,
+            )
+            return ast.copy_location(ast.Assign(targets=[node.target], value=call_node), node)
+        return node
+
 
 _BLOCKED_AST_NODES = (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal)
 _SAFE_BUILTINS = {
@@ -531,7 +558,7 @@ def _sandbox_process_worker(src: str, timeout_seconds: float, out_queue) -> None
         "_safe_mult": _safe_mult,
         "_safe_lshift": _safe_lshift,
     }
-    safe_locals: Dict[str, Any] = {}
+    _reserved_keys = set(safe_globals.keys())
     _tracemalloc.start()
     _sys.settrace(_trace_deadline)
     try:
@@ -542,14 +569,14 @@ def _sandbox_process_worker(src: str, timeout_seconds: float, out_queue) -> None
         transformed_tree = _SafeMathTransformer().visit(ast.parse(src, mode="exec"))
         ast.fix_missing_locations(transformed_tree)
         compiled = compile(transformed_tree, "<nova_safe_python>", "exec")
-        exec(compiled, safe_globals, safe_locals)
+        exec(compiled, safe_globals)
         cur_mem, _ = _tracemalloc.get_traced_memory()
         if cur_mem > _SANDBOX_MAX_MEMORY_BYTES:
             raise MemoryError("Python sandbox exceeded safe memory limit (16 MB).")
         preview_vars = {
             k: repr(v)[:200]
-            for k, v in safe_locals.items()
-            if not k.startswith("_") and not callable(v)
+            for k, v in safe_globals.items()
+            if k not in _reserved_keys and not k.startswith("_") and not callable(v)
         }
         out_queue.put({
             "ok": True,

@@ -259,8 +259,12 @@ class PermissionManager:
 
         with self._lock:
             if decision_str in ("session", "allow_session"):
-                self.session_grants[category] = True
-                self._record_audit(category, action_desc, "allow_session")
+                if always_prompt:
+                    self.once_grants_until[category] = time.monotonic() + 4.0
+                    self._record_audit(category, action_desc, "allow_once")
+                else:
+                    self.session_grants[category] = True
+                    self._record_audit(category, action_desc, "allow_session")
                 return True
             elif decision_str in ("once", "allow_once", "true", "yes"):
                 self.once_grants_until[category] = time.monotonic() + 4.0

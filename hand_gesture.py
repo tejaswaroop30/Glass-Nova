@@ -878,7 +878,15 @@ class HandGestureManager:
                 self._last_error = "OpenCV (cv2) is not installed."
                 return {"ok": False, "message": self._last_error}
 
-            self._stop_event.clear()
+            old_t = self._thread
+        if old_t is not None and old_t.is_alive() and old_t is not threading.current_thread():
+            self._stop_event.set()
+            old_t.join(timeout=3.0)
+            if old_t.is_alive():
+                return {"ok": False, "status": "stopping", "message": "Previous hand gesture session is still shutting down. Please try again in a moment."}
+
+        with self._lock:
+            self._stop_event = threading.Event()
             self._paused = False
             self._show_preview = show_preview
             self._last_error = ""
@@ -893,9 +901,15 @@ class HandGestureManager:
             self._thread.start()
 
         # Wait briefly for camera/model startup to report immediate success or camera error
-        self._ready_event.wait(timeout=8.0)
+        ready = self._ready_event.wait(timeout=8.0)
         if self._last_error:
             return {"ok": False, "status": "error", "message": self._last_error}
+        if not ready:
+            return {
+                "ok": False,
+                "status": "starting",
+                "message": "Hand gesture initialization is still starting (camera/model took longer than 8s). Please try again shortly.",
+            }
         return {
             "ok": True,
             "status": "running",
@@ -908,14 +922,14 @@ class HandGestureManager:
 
     def stop(self) -> dict:
         with self._lock:
-            if not self.is_running:
-                self._notify("stopped")
-                return {"ok": True, "status": "stopped", "message": "Hand gesture mouse control is already stopped."}
-            self._stop_event.set()
             t = self._thread
-        if t is not None and t is not threading.current_thread():
+            was_alive = t is not None and t.is_alive()
+            self._stop_event.set()
+        if was_alive and t is not threading.current_thread():
             t.join(timeout=3.0)
         self._notify("stopped")
+        if not was_alive:
+            return {"ok": True, "status": "stopped", "message": "Hand gesture mouse control is already stopped."}
         return {"ok": True, "status": "stopped", "message": "Hand gesture mouse control has been turned off."}
 
     def pause(self) -> dict:

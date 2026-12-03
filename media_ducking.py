@@ -57,7 +57,16 @@ class MediaDucker:
             self._hold = 0
             self._duck_until = 0.0
         self._stop.set()
-        self._restore_all()
+        t = self._thread
+        if t and t.is_alive() and threading.current_thread() is not t:
+            t.join(timeout=2.0)
+        if self._originals:
+            try:
+                import comtypes
+                comtypes.CoInitializeEx(0)
+            except Exception:
+                pass
+            self._restore_all()
 
     def set_listening(self, active: bool):
         """Notify ducker whether Nova's microphone is actively listening."""

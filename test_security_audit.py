@@ -389,12 +389,16 @@ class ComprehensiveSecurityHardeningTests(unittest.TestCase):
         self.assertEqual(pa._parse_voice_perm_decision("allow for this session"), "allow_session")
         self.assertEqual(pa._parse_voice_perm_decision("deny"), "deny")
 
-        # High-risk ALWAYS_PROMPT_CATEGORIES cannot be resolved by voice
+        # High-risk ALWAYS_PROMPT_CATEGORIES can NEVER be granted for session by voice,
+        # but explicit 'allow_once' or 'deny' works hands-free
         ev = threading.Event()
         pa._pending_perms["sec_del"] = {"event": ev, "decision": "deny", "category": "file_delete", "voice": False}
         try:
             pa._resolve_pending_perm_by_voice("allow_session")
-            self.assertFalse(ev.is_set(), "file_delete must NEVER be approved by voice")
+            self.assertFalse(ev.is_set(), "file_delete must NEVER be granted allow_session by voice")
+            pa._resolve_pending_perm_by_voice("allow_once")
+            self.assertTrue(ev.is_set(), "explicit allow_once should resolve file_delete hands-free")
+            self.assertEqual(pa._pending_perms["sec_del"]["decision"], "allow_once")
         finally:
             pa._pending_perms.pop("sec_del", None)
 
@@ -487,6 +491,46 @@ class ComprehensiveSecurityHardeningTests(unittest.TestCase):
             r_denied = tools.open_file(str(pdf))
             self.assertFalse(r_denied["ok"])
             self.assertTrue(r_denied.get("permission_denied"))
+
+    def test_delete_file_single_prompt_and_clean_vosk_grammar(self):
+        import json
+        import pc_assistant as pa
+
+        # Vosk grammar must NOT contain 1-syllable acoustic magnets that auto-deny on background noise
+        grammar = set(json.loads(pa.PERM_VOICE_GRAMMAR))
+        for noisy in ("no", "not", "nope", "stop", "cannot"):
+            self.assertNotIn(noisy, grammar)
+        for required in ("allow once", "approve", "deny", "cancel"):
+            self.assertIn(required, grammar)
+
+        # End-to-end broker delete_file: confirm=False must NOT prompt; confirm=True prompts ONCE and deletes on allow_once
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "screen.png"
+            target.write_bytes(b"PNG")
+            prompts = []
+
+            def _cb(cat, desc, det):
+                prompts.append(cat)
+                return "allow_once"
+
+            permissions.set_prompt_callback(_cb)
+            res_ask = pa.live_action_broker.execute({
+                "action": "delete_file",
+                "arguments": {"path": str(target), "confirm": False},
+            })
+            self.assertEqual(prompts, [])
+            self.assertTrue(res_ask["ok"])
+            self.assertTrue(res_ask["result"].get("confirmation_required"))
+            self.assertTrue(target.exists())
+
+            res_del = pa.live_action_broker.execute({
+                "action": "delete_file",
+                "arguments": {"path": str(target), "confirm": True},
+            })
+            self.assertEqual(prompts, ["file_delete"])
+            self.assertTrue(res_del["ok"])
+            self.assertTrue(res_del["result"]["ok"])
+            self.assertFalse(target.exists())
 
 
 if __name__ == "__main__":

@@ -200,9 +200,14 @@ class CloudyWidget(PetWidget):
             return frame
         return next(iter(self.frames), 0)
 
-    def _valid_sequence(self, frames):
-        valid = [f for f in frames if f in self.frames]
-        return valid or [self._valid_frame(self.SIT_FRAME)]
+    def _valid_sequence(self, frames, pool=None):
+        src = pool if pool is not None else self.frames
+        valid = [f for f in frames if f in src]
+        if valid:
+            return valid
+        if pool is not None and src:
+            return [next(iter(src))]
+        return [self._valid_frame(self.SIT_FRAME)]
 
     def _hold(self, mode, frame):
         """Show one still frame until something changes the mode."""
@@ -226,7 +231,8 @@ class CloudyWidget(PetWidget):
         self.current_frame = seq[0]
 
     def _play_loop(self, mode, frames, rate=0.10):
-        seq = self._valid_sequence(frames)
+        pool = self.talk_frames if mode == "talk" and getattr(self, "talk_frames", None) else None
+        seq = self._valid_sequence(frames, pool=pool)
         self.mode = mode
         self.mode_started = time.monotonic()
         self.mode_until = 0.0
@@ -275,7 +281,7 @@ class CloudyWidget(PetWidget):
                 self._play_loop("talk", self.TALK_FRAMES, 0.085)
         elif self.mode == "talk":
             self._hold("sit", self.SIT_FRAME)
-        elif self.assistant_state == "thinking" and self.mode not in self.ACTION_MODES:
+        elif self.assistant_state in ("thinking", "idle", "listening") and self.mode == "sit":
             self._hold("sit", self.SIT_FRAME)
 
         self.update()
@@ -288,7 +294,9 @@ class CloudyWidget(PetWidget):
         self.assistant_state = "speaking"
         if self.mode != "talk":
             self._play_loop("talk", self.TALK_FRAMES, 0.085)
-        QTimer.singleShot(4000, self._finish_talking_preview)
+        if not hasattr(self, "_preview_timer") or self._preview_timer is None:
+            self._preview_timer = QTimer(self, singleShot=True, timeout=self._finish_talking_preview)
+        self._preview_timer.start(4000)
         self.update()
 
     def _finish_talking_preview(self):
@@ -562,10 +570,14 @@ class CloudyWidget(PetWidget):
         menu.exec(event.globalPos())
 
     def closeEvent(self, event):
+        if hasattr(self, "_preview_timer") and self._preview_timer is not None:
+            self._preview_timer.stop()
+        if hasattr(self, "timer") and self.timer is not None:
+            self.timer.stop()
         if self.settings is not None:
             self.settings.setValue("cloudy_pos", f"{self.x()},{self.y()}")
         try:
             self._cloudy_bridge.close()
         except (AttributeError, OSError):
             pass
-        super().closeEvent(event)
+        event.accept()

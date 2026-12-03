@@ -91,11 +91,16 @@ def parse_semver(version_str: str) -> Optional[tuple[int, int, int, int, tuple[t
     for token in pre_raw.split("."):
         low = token.lower()
         if low.isdigit():
-            parts.append((1, int(low)))
+            parts.append((0, int(low)))
         elif low in _PRERELEASE_ORDER:
-            parts.append((0, _PRERELEASE_ORDER[low]))
+            parts.append((1, _PRERELEASE_ORDER[low]))
         else:
-            parts.append((2, low))
+            m_split = re.match(r"^([a-z]+)(\d+)$", low)
+            if m_split and m_split.group(1) in _PRERELEASE_ORDER:
+                parts.append((1, _PRERELEASE_ORDER[m_split.group(1)]))
+                parts.append((0, int(m_split.group(2))))
+            else:
+                parts.append((2, low))
     return (major, minor, patch, 0, tuple(parts))
 
 
@@ -503,7 +508,8 @@ def verify_installer_file(
     if expected_size > 0 and size != expected_size:
         return False, "", f"Incomplete download: expected {expected_size} bytes, got {size} bytes."
 
-    if is_source_zip_asset(p.name):
+    check_name = p.name[:-5] if p.name.lower().endswith(".part") else p.name
+    if is_source_zip_asset(check_name):
         try:
             with zipfile.ZipFile(p, "r") as zf:
                 names = zf.namelist()

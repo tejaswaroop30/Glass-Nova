@@ -100,7 +100,7 @@ def set_mic_sensitivity(sensitivity: int = None, auto_nearest: bool = None, cali
     }
 
 
-def mic_sensitivity_control(action: str = "set", value: int = None, amount: int = 10) -> dict:
+def mic_sensitivity_control(action: str = "set", value: int = None, amount: int = None) -> dict:
     """Control Nova's Microphone Sensitivity & AUTO NEAREST noise-gate filter by voice or UI.
     Actions: 'set', 'increase', 'decrease', 'auto_nearest' ('auto', 'nearest'), 'manual', 'get'."""
     act = (action or "set").strip().lower().replace("-", "_").replace(" ", "_")

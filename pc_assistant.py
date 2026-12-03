@@ -202,14 +202,11 @@ _vosk_model = None
 _vosk_lock = threading.Lock()
 
 PERM_VOICE_GRAMMAR = json.dumps([
-    "allow", "allow for session", "allow session", "allow once", "just once", "once",
-    "yes", "yeah", "yep", "sure", "okay", "ok", "go ahead",
-    "grant", "grant permission", "give permission", "i give permission",
-    "you have permission", "permission granted",
-    "approve", "accept", "enable",
-    "allow camera", "allow screen", "allow mouse", "allow keyboard", "allow all",
-    "camera", "screen", "mouse", "keyboard",
-    "deny", "no", "nope", "cancel", "reject", "stop", "dont allow", "do not allow",
+    "allow", "allow once", "just once", "approve", "approve once",
+    "allow for this session", "allow for session", "allow session",
+    "grant permission", "give permission", "i give permission", "permission granted",
+    "allow camera", "allow screen", "allow mouse", "allow keyboard",
+    "deny", "deny permission", "disallow", "cancel", "reject", "dont allow", "do not allow",
     "[unk]"
 ])
 
@@ -276,29 +273,32 @@ def _parse_voice_perm_decision(text: str):
     return None
 
 
-def _resolve_pending_perm_by_voice(decision: str):
-    """Resolve eligible waiting permission requests via voice (NEVER high-risk ALWAYS_PROMPT_CATEGORIES)."""
+def _resolve_pending_perm_by_voice(decision: str, heard: str = ""):
+    """Resolve eligible waiting permission requests via voice.
+
+    For high-risk ALWAYS_PROMPT_CATEGORIES (file_delete, form_purchase, continuous_screen),
+    NEVER grant 'allow_session' by voice — only explicit 'allow_once' or 'deny'.
+    """
     with _pending_perms_lock:
         for req_id, info in list(_pending_perms.items()):
-            if info.get("category") in ALWAYS_PROMPT_CATEGORIES:
+            if info.get("category") in ALWAYS_PROMPT_CATEGORIES and decision not in ("allow_once", "deny"):
                 continue
             if not info["event"].is_set():
                 info["decision"] = decision
                 info["voice"] = True
+                info["heard"] = str(heard or "").strip()
                 info["event"].set()
-                emit("perm_voice_resolved", id=req_id, category=info.get("category", ""), decision=decision)
+                emit("perm_voice_resolved", id=req_id, category=info.get("category", ""), decision=decision, heard=info["heard"])
 
 
 def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, timeout: float = 90.0):
-    """Waits for UI button click, or (only for non-high-risk categories while conversational mic is already active
-    and Text Mode is NOT locked) explicit spoken 'Allow once' / 'Allow for this session' / 'Deny'."""
-    if category in ALWAYS_PROMPT_CATEGORIES:
-        ev.wait(timeout=timeout)
-        return
-
+    """Waits for UI button click, or (while conversational mic is already active and Text Mode is NOT locked)
+    explicit spoken 'Allow once' / 'Allow for this session' / 'Deny'.
+    High-risk ALWAYS_PROMPT_CATEGORIES only accept 'allow_once' or 'deny' (never 'allow_session')."""
     # Never open a hidden/temporary microphone stream when conversational mic is OFF or Text Mode is active!
     if not _mic_stream_state.get("active") or _mic_stream_state.get("text_mode_locked"):
-        ev.wait(timeout=timeout)
+        if not ev.wait(timeout=timeout):
+            emit("perm_timeout", id=req_id)
         return
 
     model = _get_vosk_model()
@@ -310,6 +310,11 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
         except Exception:
             recognizer = None
 
+    # Settle window so trailing user speech ("Yes.") or speaker echo from Nova doesn't auto-close the popup
+    ev.wait(timeout=0.65)
+    if ev.is_set():
+        return
+
     while not _perm_audio_queue.empty():
         try:
             _perm_audio_queue.get_nowait()
@@ -320,6 +325,11 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
     last_partial = ""
     partial_since = 0.0
 
+    def _is_safe_partial(text: str) -> bool:
+        # Only allow multi-word unambiguous phrases on unfinalized partials to prevent 1-word noise misfires
+        toks = [t for t in str(text or "").strip().split() if t != "[unk]"]
+        return len(toks) >= 2
+
     while not ev.is_set() and time.monotonic() < deadline:
         if recognizer is None or not _mic_stream_state.get("active") or _mic_stream_state.get("text_mode_locked"):
             ev.wait(timeout=0.2)
@@ -327,11 +337,13 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
         try:
             data = _perm_audio_queue.get(timeout=0.05)
         except queue.Empty:
-            if last_partial and (time.monotonic() - partial_since) >= 0.35:
+            if last_partial and _is_safe_partial(last_partial) and (time.monotonic() - partial_since) >= 0.60:
                 dec = _parse_voice_perm_decision(last_partial)
                 if dec:
-                    _resolve_pending_perm_by_voice(dec)
-                    break
+                    _resolve_pending_perm_by_voice(dec, heard=last_partial)
+                    if ev.is_set():
+                        break
+                    last_partial = ""
             continue
 
         if _mic_stream_state.get("speaking"):
@@ -339,10 +351,12 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
 
         if recognizer.AcceptWaveform(data):
             res = json.loads(recognizer.Result() or "{}")
-            dec = _parse_voice_perm_decision(res.get("text", ""))
+            heard_txt = res.get("text", "").strip()
+            dec = _parse_voice_perm_decision(heard_txt)
             if dec:
-                _resolve_pending_perm_by_voice(dec)
-                break
+                _resolve_pending_perm_by_voice(dec, heard=heard_txt)
+                if ev.is_set():
+                    break
             last_partial = ""
         else:
             part = json.loads(recognizer.PartialResult() or "{}")
@@ -350,11 +364,16 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
             if p_text != last_partial:
                 last_partial = p_text
                 partial_since = time.monotonic()
-            elif p_text and (time.monotonic() - partial_since) >= 0.35:
+            elif p_text and _is_safe_partial(p_text) and (time.monotonic() - partial_since) >= 0.60:
                 dec = _parse_voice_perm_decision(p_text)
                 if dec:
-                    _resolve_pending_perm_by_voice(dec)
-                    break
+                    _resolve_pending_perm_by_voice(dec, heard=p_text)
+                    if ev.is_set():
+                        break
+                    last_partial = ""
+
+    if not ev.is_set():
+        emit("perm_timeout", id=req_id)
 
 
 _user_revoked_categories = set()
@@ -390,7 +409,8 @@ def _ipc_perm_callback(category: str, action_desc: str, details: dict) -> str:
         permissions.grant_session(category)
         emit("perm_sync", active=permissions.get_status())
     if entry.get("voice"):
-        emit("perm_notification", category=category, desc=f"{action_desc} ({decision} by voice)")
+        heard_note = f", heard: '{entry.get('heard')}'" if entry.get("heard") else ""
+        emit("perm_notification", category=category, decision=decision, desc=f"{action_desc} ({decision} by voice{heard_note})")
     return decision
 
 
@@ -943,9 +963,8 @@ def _live_action_approval(action: dict) -> bool:
     name = str(action.get("action") or "")
     args = action.get("arguments") or {}
     if name == "delete_file":
-        return _request_step_approval_from_ui(
-            1, 1, name, args, f"Permanently delete file or folder: {args.get('path', '')}"
-        )
+        # Handled directly by the Security & Permission Request (file_delete) gate — no duplicate Workflow Replay popup
+        return True
     if name == "memory_control" and str(args.get("action", "")).lower().strip() in ("clear", "clear_all"):
         return _request_step_approval_from_ui(
             1, 1, name, args, "Permanently clear all saved memories"
@@ -1094,6 +1113,8 @@ class LiveManager:
         self._offline_partial = ""
         self._offline_partial_ts = 0.0
         self._offline_last_speech_ts = 0.0
+        self._active_offline_voice_task = None
+        self._preferred_ai_mode = "hybrid"
         self._reset_turn()
         ducker.start()
 
@@ -1231,6 +1252,14 @@ class LiveManager:
         model_idx = 0
         delay, first = 0.0, True
         while not self.closing:
+            if self._preferred_ai_mode == "offline":
+                self.ready.clear()
+                self.session = None
+                self.voice_state.set_ai_backend("offline", self._detect_offline_provider_label())
+                emit("status", v="offline")
+                self.emit_voice_state()
+                await self._sleep_or_stop(0.5)
+                continue
             active_model = live_candidates[min(model_idx, len(live_candidates) - 1)]
             connected, started = False, 0.0
             if first:
@@ -1366,7 +1395,7 @@ class LiveManager:
                 if _pending_perms:
                     dec = _parse_voice_perm_decision(txt)
                     if dec:
-                        _resolve_pending_perm_by_voice(dec)
+                        _resolve_pending_perm_by_voice(dec, heard=txt)
                 vc_hit = match_voice_control_command(txt)
                 if vc_hit is not None:
                     self._suppress_model_turn_until = time.monotonic() + 3.5
@@ -1545,7 +1574,7 @@ class LiveManager:
             voice = getattr(self, "_sapi_voice", None)
         if voice is not None:
             try:
-                voice.Speak("", 1 | 2)  # SVSFlagsAsync | SVSFPurgeBeforeSpeak
+                voice.Speak("", 1 | 2)  # Best-effort immediate purge; worker thread also cancels on epoch change
             except Exception:
                 pass
         _mic_stream_state["speaking"] = False
@@ -1600,19 +1629,16 @@ class LiveManager:
         with self._tts_lock:
             self._tts_epoch += 1
             my_epoch = self._tts_epoch
-            prev_voice = getattr(self, "_sapi_voice", None)
-        if prev_voice is not None:
-            try:
-                prev_voice.Speak("", 1 | 2)
-            except Exception:
-                pass
 
         def _tts_worker(msg_text: str, epoch_id: int):
             with self._tts_lock:
                 if epoch_id != self._tts_epoch or not self.voice_output or self.closing:
                     return
             cleanup_fn = None
+            voice = None
             try:
+                _mic_stream_state["barge_in_triggered"] = False
+                _mic_stream_state["barge_in_hits"] = 0
                 _mic_stream_state["speaking"] = True
                 self.voice_state.set_speaking(True)
                 _mic_stream_state["mute_until"] = time.monotonic() + max(1.5, min(6.0, len(msg_text) * 0.065))
@@ -1630,17 +1656,33 @@ class LiveManager:
                     voice.Rate = 1
                 except Exception:
                     pass
-                voice.Speak(msg_text, 2)  # SVSFPurgeBeforeSpeak (interrupts prior speech)
+                # Speak asynchronously on this STA COM thread so we can cleanly cancel from the same thread
+                voice.Speak(msg_text, 1 | 2)  # SVSFlagsAsync | SVSFPurgeBeforeSpeak
+                while True:
+                    with self._tts_lock:
+                        cancelled = (epoch_id != self._tts_epoch or not self.voice_output or self.closing)
+                    if cancelled:
+                        try:
+                            voice.Speak("", 1 | 2)
+                        except Exception:
+                            pass
+                        break
+                    try:
+                        if voice.WaitUntilDone(100):
+                            break
+                    except Exception:
+                        break
             except Exception as exc:
                 emit("log", text=f"[Offline TTS] Speech playback error: {type(exc).__name__}: {exc}")
             finally:
                 with self._tts_lock:
-                    if self._sapi_voice is not None and epoch_id == self._tts_epoch:
+                    if voice is not None and self._sapi_voice is voice:
                         self._sapi_voice = None
                     if epoch_id == self._tts_epoch:
                         _mic_stream_state["speaking"] = False
                         self.voice_state.set_speaking(False)
                         _mic_stream_state["mute_until"] = time.monotonic() + 0.35
+                voice = None
                 if cleanup_fn is not None:
                     try:
                         cleanup_fn()
@@ -1744,13 +1786,19 @@ class LiveManager:
             if offline_ollama.is_available(timeout=0.8) and offline_ollama.select_best_model(vision=False):
                 self.set_state("thinking")
                 agent_res = offline_agent.run_turn(text)
+                used_model = agent_res.get("model") or "local Ollama"
+                agent_msg = str(agent_res.get("message") or "").strip()
                 if agent_res.get("ok"):
-                    used_model = agent_res.get("model") or "local Ollama"
-                    msg = f"[Offline AI • {used_model}] {agent_res.get('message', '')}".strip()
+                    msg = f"[Offline AI • {used_model}] {agent_msg}".strip()
                     emit("model", text=msg)
                     emit("turn_end", interrupted=False)
                     if from_voice or not self.ready.is_set():
-                        self._speak_offline_tts(agent_res.get("message", ""))
+                        self._speak_offline_tts(agent_msg)
+                    self.set_state(self._rest_state())
+                    return True
+                if agent_res.get("cancelled") or agent_msg:
+                    emit("model", text=agent_msg or "Stopped the active offline task.")
+                    emit("turn_end", interrupted=bool(agent_res.get("cancelled")))
                     self.set_state(self._rest_state())
                     return True
                 self.set_state(self._rest_state())
@@ -1868,17 +1916,35 @@ class LiveManager:
         if vc_hit is not None:
             await self.handle_voice_control_async(vc_hit["control"], from_voice=True)
             return
-        handled = await self._execute_offline_action(spoken, from_voice=True)
-        if not handled:
-            emit(
-                "model",
-                text=(
-                    f"I heard '{spoken}'. For free-form offline voice answers, start Ollama with a local model "
-                    "(e.g. 'ollama pull qwen2.5:3b') or connect to Gemini Live. Deterministic commands like "
-                    "'open calculator', 'mute volume', 'system status', or 'stop listening' work anytime."
-                ),
-            )
-            emit("turn_end", interrupted=False)
+        if " ".join(spoken.lower().split()) in ("stop task", "cancel task", "cancel offline task", "stop offline task", "abort task"):
+            offline_agent.cancel()
+            self.stop_offline_tts()
+            emit("model", text="Stopped the active offline task.")
+            emit("turn_end", interrupted=True)
+            self.set_state(self._rest_state())
+            return
+
+        if self._active_offline_voice_task is not None and not self._active_offline_voice_task.done():
+            emit("log", text=f"[Offline Voice] Ignored overlapping utterance while busy: '{spoken}'")
+            return
+
+        async def _run_offline_spoken(s_txt: str):
+            handled = await self._execute_offline_action(s_txt, from_voice=True)
+            if not handled:
+                emit(
+                    "model",
+                    text=(
+                        f"I heard '{s_txt}'. For free-form offline voice answers, start Ollama with a local model "
+                        "(e.g. 'ollama pull qwen2.5:3b') or connect to Gemini Live. Deterministic commands like "
+                        "'open calculator', 'mute volume', 'system status', or 'stop listening' work anytime."
+                    ),
+                )
+                emit("turn_end", interrupted=False)
+
+        t_off = asyncio.create_task(_run_offline_spoken(spoken))
+        self._active_offline_voice_task = t_off
+        self.tool_tasks.add(t_off)
+        t_off.add_done_callback(self.tool_tasks.discard)
 
     async def text_worker(self):
         while not self.closing:
@@ -1895,9 +1961,15 @@ class LiveManager:
                     self._speak_offline_tts(prod_reply.replace("•", ""))
                 self.set_state(self._rest_state())
                 continue
-            # If Gemini Live is not connected right now, immediately try deterministic offline execution (0ms wait)
-            if not self.ready.is_set() or self.session is None:
+            # If Offline Mode is preferred or Gemini Live is not connected right now, execute offline immediately
+            tried_offline = False
+            if self._preferred_ai_mode == "offline" or not self.ready.is_set() or self.session is None:
+                tried_offline = True
                 if await self._execute_offline_action(text, from_voice=False):
+                    continue
+                if self._preferred_ai_mode == "offline":
+                    self.set_state(self._rest_state())
+                    emit("error", text="Offline Local Mode is active. Deterministic commands work anytime, or start Ollama for local AI replies.")
                     continue
             sent = False
             for _attempt in range(2):
@@ -1928,7 +2000,7 @@ class LiveManager:
                     emit("log", text=f"[chat] send failed: {type(e).__name__}: {e}")
                     await asyncio.sleep(0.25)
             if not sent:
-                if not await self._execute_offline_action(text, from_voice=False):
+                if tried_offline or not await self._execute_offline_action(text, from_voice=False):
                     self.set_state(self._rest_state())
                     emit("error", text="Gemini Live is currently offline. Local commands (e.g., 'open calculator', 'open downloads', 'mute volume', 'take screenshot', 'system status', 'what time is it') work offline right now!")
 
@@ -1955,8 +2027,7 @@ class LiveManager:
                 return str(generate_screen_vision(client, img_bytes, vision_prompt, "Attached Image") or "").strip()
             except Exception as online_err:
                 try:
-                    from nova_offline_ai import OllamaClient
-                    local_res = OllamaClient().analyze_image_local(
+                    local_res = offline_ollama.analyze_image_local(
                         image_bytes=img_bytes,
                         question=vision_prompt,
                         require_screen_permission=False,
@@ -2133,7 +2204,11 @@ class LiveManager:
             if _is_mic_muted_for_echo():
                 mic_rms = _pcm16_rms(raw)
                 if _check_near_field_barge_in(mic_rms):
-                    self.player.interrupt()
+                    try:
+                        loop.call_soon_threadsafe(self.player.interrupt)
+                        loop.call_soon_threadsafe(self.stop_offline_tts)
+                    except RuntimeError:
+                        pass
                 else:
                     try:
                         loop.call_soon_threadsafe(clear_q)
@@ -2142,11 +2217,15 @@ class LiveManager:
                     return
             if _pending_perms and not _is_mic_muted_for_echo():
                 try:
+                    # Apply live noise gate before feeding Vosk so background fan/room noise never auto-denies popups
+                    perm_pcm = raw if _pcm16_rms(raw) >= nova_audio.MIC_NOISE_GATE_RMS else (b"\x00" * len(raw))
                     if _perm_audio_queue.full():
                         _perm_audio_queue.get_nowait()
-                    _perm_audio_queue.put_nowait(raw)
+                    _perm_audio_queue.put_nowait(perm_pcm)
                 except Exception:
                     pass
+                # Pause streaming mic audio to Gemini Live while a permission popup is waiting for voice approval
+                return
             try:
                 loop.call_soon_threadsafe(push, raw)
             except RuntimeError:
@@ -2223,7 +2302,7 @@ class LiveManager:
             cmd = msg.get("cmd", "")
             try:
                 if cmd == "text":
-                    text = str(msg.get("text", "")).strip()[:8000]
+                    text = str(msg.get("text", "")).strip()[:16000]
                     if text:
                         route_res = NovaActionRouter().route(text, source="text")
                         if route_res.route == "direct" and route_res.intent is not None:
@@ -2406,6 +2485,25 @@ class LiveManager:
                         )
                 elif cmd == "voice_output":
                     self.set_spoken_replies(bool(msg.get("on", msg.get("enabled", True))))
+                elif cmd == "set_ai_mode":
+                    req_mode = str(msg.get("mode", "hybrid")).strip().lower()
+                    if req_mode in ("offline", "hybrid", "online"):
+                        self._preferred_ai_mode = req_mode
+                        if req_mode == "offline":
+                            self.ready.clear()
+                            sess = self.session
+                            self.session = None
+                            if sess is not None:
+                                try:
+                                    await sess.close()
+                                except Exception:
+                                    pass
+                        provider = self._detect_offline_provider_label() if req_mode == "offline" else (
+                            f"Gemini Live ({MODEL})" if (self.ready.is_set() and self.session is not None) else self._detect_offline_provider_label()
+                        )
+                        self.voice_state.set_ai_backend(req_mode, provider)
+                        self.emit_voice_state()
+                        emit("log", text=f"[AI Mode] Preference set to '{req_mode}'.")
                 elif cmd == "perm_response":
                     req_id = msg.get("id")
                     decision = msg.get("decision", "deny")

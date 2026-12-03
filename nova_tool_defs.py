@@ -60,7 +60,7 @@ Brightness, volume, and microphone sensitivity:
 - For "increase/decrease by X%", call the relevant control exactly once with action="increase" or "decrease" and amount=X.
 - When the user asks to "turn on auto nearest mic", "enable auto nearest", "calibrate mic sensitivity", or "filter background micro sounds automatically", call mic_sensitivity_control with action="auto_nearest".
 File, folder, clipboard, memory, and tasks:
-- Open, create, list, rename, copy, move, and delete files or folders when asked. For deletion, always ask for confirmation before calling delete_file with confirm=true.
+- Open, create, list, rename, copy, move, and delete files or folders when asked. For deletion, always ask for confirmation before calling delete_file(path=..., confirm=true) directly — NEVER call manage_permission for file_delete because delete_file automatically triggers the per-action confirmation popup.
 - Use clipboard_control, memory_control, and task_control when asked.
 Screen Pointing, Guided Walkthroughs, and Reusable Workflows:
 - When the user asks to "point at screen", "select a screen region", or "explain a region on my screen", call point_at_screen.

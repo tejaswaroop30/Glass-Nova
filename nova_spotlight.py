@@ -504,6 +504,7 @@ class SpotlightBar(QWidget):
         except Exception:
             return
         r, g, b = t["acc_rgb"]
+        self._is_light_theme = bool(t["light"])
         if t["light"]:
             card_bg = "rgba(250, 253, 255, 246)"
             reply_bg = "rgba(241, 246, 252, 240)"
@@ -511,6 +512,7 @@ class SpotlightBar(QWidget):
             txt = "#0f172a"
             muted = "#475569"
             clip_bg = "rgba(232, 243, 254, 240)"
+            clip_txt = "#0369a1"
         else:
             rt = t["root_top"]
             card_bg = f"rgba({rt[0]}, {rt[1]}, {rt[2]}, 242)"
@@ -520,6 +522,9 @@ class SpotlightBar(QWidget):
             txt = t["text"]
             muted = t["muted"]
             clip_bg = f"rgba({min(255, rt[0]+8)}, {min(255, rt[1]+14)}, {min(255, rt[2]+24)}, 220)"
+            clip_txt = "#b8e6ff"
+        if hasattr(self, "clip_preview_lbl") and self.clip_preview_lbl is not None:
+            self.clip_preview_lbl.setStyleSheet(f"color:{clip_txt};font-size:8.6pt;font-weight:600;")
         css = f"""
 QFrame#spotlightCard {{
     background: {card_bg};
@@ -732,6 +737,15 @@ QPushButton#spotClipActionBtn:hover {{
             self._thinking = False
             self._render_reply()
 
+    def show_reply(self, text: str):
+        self._voice_turn_open = False
+        self._thinking = False
+        self._reply_error = ""
+        self._reply_chunks = [str(text or "")]
+        self._render_reply()
+        if self.isVisible():
+            self._expand_reply_panel(True)
+
     def show_error(self, text: str):
         self._voice_turn_open = False
         self._thinking = False
@@ -766,20 +780,25 @@ QPushButton#spotClipActionBtn:hover {{
 
     def _render_reply(self):
         parts: list[str] = []
+        is_light = bool(getattr(self, "_is_light_theme", False))
+        c_prompt = "#0369a1" if is_light else "#9fd8ff"
+        c_body = "#0f172a" if is_light else "#f1f9ff"
+        c_think = "#475569" if is_light else "#b8d7ee"
+        c_err = "#be123c" if is_light else "#ff9aa8"
         if self._reply_prompt:
             parts.append(
-                f'<p style="margin:0 0 6px 0;color:#9fd8ff;"><b>{html.escape(self._reply_prompt_label)}</b> '
+                f'<p style="margin:0 0 6px 0;color:{c_prompt};"><b>{html.escape(self._reply_prompt_label)}</b> '
                 f'{html.escape(self._reply_prompt)}</p>'
             )
         body = "".join(self._reply_chunks).strip()
         if body:
             safe_body = html.escape(body).replace("\n", "<br>")
-            parts.append(f'<p style="margin:0;color:#f1f9ff;"><b>Glass Nova:</b> {safe_body}</p>')
+            parts.append(f'<p style="margin:0;color:{c_body};"><b>Glass Nova:</b> {safe_body}</p>')
         elif self._thinking:
-            parts.append('<p style="margin:0;color:#b8d7ee;"><i>Glass Nova is thinking…</i></p>')
+            parts.append(f'<p style="margin:0;color:{c_think};"><i>Glass Nova is thinking…</i></p>')
         if self._reply_error:
             safe_err = html.escape(self._reply_error).replace("\n", "<br>")
-            parts.append(f'<p style="margin:6px 0 0 0;color:#ff9aa8;">{safe_err}</p>')
+            parts.append(f'<p style="margin:6px 0 0 0;color:{c_err};">{safe_err}</p>')
         self.reply_box.setHtml("".join(parts))
         bar = self.reply_box.verticalScrollBar()
         bar.setValue(bar.maximum())

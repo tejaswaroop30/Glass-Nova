@@ -321,10 +321,15 @@ class OllamaClient:
         if matched_text:
             return matched_text
 
-        # Prefer recommended 4 GB VRAM quantized models if installed
+        # Prefer recommended 4 GB VRAM quantized models if installed and within VRAM budget
+        by_name = {m["name"]: m for m in models}
         for rec in RECOMMENDED_4GB_TEXT_MODELS:
+            if rec in by_name and by_name[rec]["estimated_vram_gb"] <= max_vram_gb:
+                return rec
+        for rec in RECOMMENDED_4GB_TEXT_MODELS:
+            prefix = rec.split(":")[0] + ":"
             for n in names:
-                if n == rec or n.startswith(rec.split(":")[0] + ":"):
+                if n.startswith(prefix) and by_name[n]["estimated_vram_gb"] <= max_vram_gb:
                     return n
 
         # Otherwise pick the smallest non-embedding model that fits comfortably

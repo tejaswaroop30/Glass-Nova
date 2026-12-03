@@ -144,7 +144,10 @@ class GhostWidget(QWidget):
 
     def ensure_on_screen(self):
         if not self._on_screen(self.pos()):
-            area = QGuiApplication.primaryScreen().availableGeometry()
+            scr = QGuiApplication.primaryScreen()
+            if scr is None:
+                return
+            area = scr.availableGeometry()
             self.move(
                 area.right() - self.width() - 20,
                 area.bottom() - self.height() - 30
@@ -157,11 +160,13 @@ class GhostWidget(QWidget):
     def show_bot(self):
         if not self._placed:
             self._placed = True
-            area = QGuiApplication.primaryScreen().availableGeometry()
-            self.move(
-                area.right() - self.width() - 20,
-                area.bottom() - self.height() - 30
-            )
+            scr = QGuiApplication.primaryScreen()
+            if scr is not None:
+                area = scr.availableGeometry()
+                self.move(
+                    area.right() - self.width() - 20,
+                    area.bottom() - self.height() - 30
+                )
             try:
                 x, y = map(
                     int,

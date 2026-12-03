@@ -44,14 +44,14 @@ _PROFILES: dict[str, Tuple[str, Tuple[QuickAction, ...]]] = {
             QuickAction("fix_error", "🐛 Fix Error", "fix_error", ""),
             QuickAction("explain_code", "💡 Explain Code", "prompt", "Read the code visible on my screen and explain what it does in simple terms, pointing out any bugs."),
             QuickAction("snap_solve", "📸 Snap-to-Solve", "snap_solve", ""),
-            QuickAction("clip_fix", "📋 Fix Clipboard", "clipboard", "fix"),
+            QuickAction("clip_fix", "📋 Fix Clipboard", "clipboard", "fix_grammar"),
         ),
     ),
     "mail_chat": (
         "Mail & Chat",
         (
             QuickAction("write_reply", "✍ Write Reply", "clipboard", "reply"),
-            QuickAction("make_polite", "✨ Make Polite", "clipboard", "polite"),
+            QuickAction("make_polite", "✨ Make Polite", "clipboard", "fix_grammar"),
             QuickAction("summarize_msg", "📝 Summarize", "clipboard", "summarize"),
             QuickAction("fix_error", "🚨 Fix Error", "fix_error", ""),
         ),
@@ -102,7 +102,7 @@ def detect_active_app_context(window_title: str = "") -> ActiveAppContext:
     low = raw.lower()
 
     # Ignore Glass Nova's own windows so we keep the user's real app context
-    if not low or "nova — personal ai" in low or low in ("nova", "quick-ask spotlight"):
+    if not low or "nova — personal ai" in low or low in ("nova", "quick-ask spotlight", "glass nova quick-ask"):
         profile = "default"
     elif "youtube" in low or "youtu.be" in low:
         profile = "youtube"
@@ -290,8 +290,8 @@ _CONFIRM_REFUSAL_WORDS = frozenset({
     "forbid", "abort", "refuse", "decline", "reject", "nope", "nah", "without",
 })
 _CONFIRM_EXACT_APPROVALS = frozenset({
-    "yes", "yes please", "yes approve", "yes confirm", "yes allow", "yes proceed",
-    "approve", "approved", "approve step", "approve it", "approve this",
+    "yes", "yes please", "yes approve", "yes aprove", "yes confirm", "yes allow", "yes proceed",
+    "approve", "aprove", "approved", "approve step", "approve it", "approve this",
     "confirm", "confirmed", "confirm step", "confirm it",
     "allow", "allow once", "allow it", "proceed",
 })

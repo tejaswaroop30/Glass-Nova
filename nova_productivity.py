@@ -232,7 +232,19 @@ def parse_ics_events_for_date(ics_text: str, target_date: date | None = None) ->
             key = key_part.split(";", 1)[0].strip().upper()
             if key in ("DTSTART", "SUMMARY"):
                 cur[key] = val_part.strip()
-    events.sort(key=lambda e: (e["time"] != "All day", e["time"]))
+    def _event_sort_key(e: dict):
+        t = str(e.get("time") or "")
+        if t == "All day":
+            return (0, 0, 0)
+        m_t = re.match(r"^(\d{1,2}):(\d{2})\s*(AM|PM)$", t.strip(), re.I)
+        if m_t:
+            hh, mm, ap = int(m_t.group(1)) % 12, int(m_t.group(2)), m_t.group(3).upper()
+            if ap == "PM":
+                hh += 12
+            return (1, hh, mm)
+        return (2, 0, 0)
+
+    events.sort(key=_event_sort_key)
     return events[:12]
 
 
@@ -247,8 +259,20 @@ def fetch_ics_events_today(ics_url: str, timeout: float = 5.0) -> tuple[list[dic
     if not _resolve_host_is_public(host):
         return [], "Blocked private/local calendar host."
     try:
-        req = Request(clean, headers={"User-Agent": "GlassNova/1.4.0-beta"})
-        with urlopen(req, timeout=timeout) as resp:
+        from urllib.request import HTTPRedirectHandler, build_opener
+
+        class _SafeICSRedirectHandler(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                if not is_safe_ics_url(newurl):
+                    raise ValueError("Blocked unsafe redirect URL.")
+                rhost = (urlparse(newurl).hostname or "").strip()
+                if not _resolve_host_is_public(rhost):
+                    raise ValueError("Blocked redirect to private/local host.")
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+        opener = build_opener(_SafeICSRedirectHandler)
+        req = Request(clean, headers={"User-Agent": "GlassNova/2.0.0-beta"})
+        with opener.open(req, timeout=timeout) as resp:
             raw = resp.read(MAX_ICS_BYTES + 1)
         if len(raw) > MAX_ICS_BYTES:
             return [], "Calendar feed exceeded 2 MB safety limit."

@@ -7,8 +7,9 @@ does not click or type; pointing is guidance only.
 from __future__ import annotations
 
 from typing import Callable, Optional
-from PySide6.QtCore import Qt, QRect, QPoint, Signal
-from PySide6.QtGui import QPainter, QColor, QPen
+import threading
+from PySide6.QtCore import Qt, QObject, QRect, QPoint, QTimer, Signal
+from PySide6.QtGui import QPainter, QColor, QPen, QGuiApplication
 from PySide6.QtWidgets import QWidget, QRubberBand, QApplication
 
 
@@ -50,9 +51,23 @@ class RegionSelector(QWidget):
             return
         rect = QRect(self._origin, event.position().toPoint()).normalized()
         self._band.hide()
+        self.hide()
         self.close()
         if rect.width() > 8 and rect.height() > 8:
-            self.region_selected.emit(rect.translated(self.geometry().topLeft()))
+            logical_global = rect.translated(self.geometry().topLeft())
+            screen = QGuiApplication.screenAt(logical_global.center()) or QGuiApplication.primaryScreen()
+            dpr = float(screen.devicePixelRatio()) if screen is not None else 1.0
+            if screen is not None and dpr != 1.0:
+                sg = screen.geometry()
+                phys_rect = QRect(
+                    int(round(sg.x() + (logical_global.x() - sg.x()) * dpr)),
+                    int(round(sg.y() + (logical_global.y() - sg.y()) * dpr)),
+                    max(1, int(round(logical_global.width() * dpr))),
+                    max(1, int(round(logical_global.height() * dpr))),
+                )
+            else:
+                phys_rect = logical_global
+            QTimer.singleShot(60, lambda r=phys_rect: self.region_selected.emit(r))
         else:
             self.cancelled.emit()
 
@@ -75,6 +90,7 @@ class ScreenPointingService:
         self.request_screen_permission = request_screen_permission
         self.capture_region_jpeg = capture_region_jpeg
         self.analyze_region = analyze_region
+        self._pending_bridges: set = set()
 
     def select_and_explain(self, question: str, on_result: Callable[[str], None]) -> RegionSelector:
         if not self.request_screen_permission("Select and analyze a screen region"):
@@ -83,16 +99,45 @@ class ScreenPointingService:
 
         selector = RegionSelector()
 
+        class _ResultBridge(QObject):
+            done = Signal(str)
+
+        bridge = _ResultBridge()
+        self._pending_bridges.add(bridge)
+
+        def _deliver(ans: str, b=bridge):
+            self._pending_bridges.discard(b)
+            b.deleteLater()
+            on_result(ans)
+
+        bridge.done.connect(_deliver)
+
         def selected(rect: QRect):
             try:
                 image_bytes = self.capture_region_jpeg(rect)
-                answer = self.analyze_region(image_bytes, question, rect)
-                on_result(answer)
             except Exception as exc:
-                on_result(f"Could not analyze the selected region: {exc}")
+                self._pending_bridges.discard(bridge)
+                bridge.deleteLater()
+                on_result(f"Could not capture the selected region: {exc}")
+                return
+
+            def _worker():
+                try:
+                    answer = self.analyze_region(image_bytes, question, rect)
+                except Exception as exc:
+                    answer = f"Could not analyze the selected region: {exc}"
+                bridge.done.emit(answer)
+
+            threading.Thread(target=_worker, name="NovaScreenPointing", daemon=True).start()
+
+        def _on_cancel(b=bridge):
+            self._pending_bridges.discard(b)
+            b.deleteLater()
+
+        selector.cancelled.connect(_on_cancel)
 
         selector.region_selected.connect(selected)
-        selector.showFullScreen()
+        selector.show()
         selector.raise_()
         selector.activateWindow()
         return selector

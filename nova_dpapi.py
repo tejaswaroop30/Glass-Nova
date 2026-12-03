@@ -43,8 +43,8 @@ def protect_bytes(raw: bytes) -> bytes:
         return raw
     if not raw:
         return b""
-    crypt32 = ctypes.windll.crypt32
-    kernel32 = ctypes.windll.kernel32
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     buf = ctypes.create_string_buffer(raw, len(raw))
     blob_in = _DATA_BLOB(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte)))
     blob_out = _DATA_BLOB()
@@ -71,8 +71,8 @@ def unprotect_bytes(blob: bytes) -> bytes:
         return b""
     if sys.platform != "win32":
         raise OSError("Cannot decrypt Windows DPAPI data on a non-Windows platform.")
-    crypt32 = ctypes.windll.crypt32
-    kernel32 = ctypes.windll.kernel32
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     buf = ctypes.create_string_buffer(blob, len(blob))
     blob_in = _DATA_BLOB(len(blob), ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte)))
     blob_out = _DATA_BLOB()

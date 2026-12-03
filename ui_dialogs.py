@@ -329,7 +329,10 @@ class PermissionDialog(QDialog):
         header.setStyleSheet("font-size: 14pt; font-weight: 700; color: #a5f1ff;")
         pl.addWidget(header)
 
-        cat_badge = QLabel(f"<b>Category:</b> {info.get('title')} <span style='color:#a0efff'>[{category}]</span>")
+        cat_badge = QLabel(
+            f"<b>Category:</b> {html.escape(str(info.get('title', '')))} "
+            f"<span style='color:#a0efff'>[{html.escape(str(category))}]</span>"
+        )
         cat_badge.setStyleSheet("font-size: 10pt; color: #ffffff; padding: 6px 12px; background: rgba(30, 100, 150, 120); border-radius: 8px; border: 1px solid rgba(93, 210, 255, 120);")
         pl.addWidget(cat_badge)
 
@@ -339,12 +342,16 @@ class PermissionDialog(QDialog):
         pl.addWidget(desc_lbl)
 
         if details:
-            details_lbl = QLabel(f"<b>Target / Action:</b> {details}")
+            details_lbl = QLabel(f"<b>Target / Action:</b> {html.escape(str(details))}")
             details_lbl.setWordWrap(True)
             details_lbl.setStyleSheet("color: #e6f7ff; font-size: 10pt; background: rgba(6, 20, 35, 160); padding: 8px; border-radius: 6px; border: 1px dashed rgba(80, 200, 255, 100);")
             pl.addWidget(details_lbl)
 
-        warn_lbl = QLabel('🎙 Voice Active: Say "Allow Once", "Allow for this session", or "Deny" — or click a button below.')
+        from permissions import ALWAYS_PROMPT_CATEGORIES
+        if category in ALWAYS_PROMPT_CATEGORIES:
+            warn_lbl = QLabel('🎙 High-Risk Voice Active: Say "Allow Once" or "Deny" — or click a button below.')
+        else:
+            warn_lbl = QLabel('🎙 Voice Active: Say "Allow Once", "Allow for this session", or "Deny" — or click a button below.')
         warn_lbl.setWordWrap(True)
         warn_lbl.setStyleSheet("color: #a5f1ff; font-size: 9.5pt; font-weight: 600; background: rgba(20, 90, 140, 110); padding: 6px 10px; border-radius: 6px;")
         pl.addWidget(warn_lbl)
@@ -352,15 +359,20 @@ class PermissionDialog(QDialog):
         btn_box = QHBoxLayout()
         btn_box.setSpacing(10)
 
-        allow_session_btn = QPushButton("Allow for Session")
-        allow_session_btn.setCursor(Qt.PointingHandCursor)
-        allow_session_btn.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(32,169,232,225), stop:1 rgba(23,85,165,232)); border: 1px solid #a0efff; font-weight: 700; border-radius: 12px; padding: 10px 14px;")
-        allow_session_btn.clicked.connect(lambda: self._choose("allow_session"))
-        btn_box.addWidget(allow_session_btn)
+        if category not in ALWAYS_PROMPT_CATEGORIES:
+            allow_session_btn = QPushButton("Allow for Session")
+            allow_session_btn.setCursor(Qt.PointingHandCursor)
+            allow_session_btn.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(32,169,232,225), stop:1 rgba(23,85,165,232)); border: 1px solid #a0efff; font-weight: 700; border-radius: 12px; padding: 10px 14px;")
+            allow_session_btn.clicked.connect(lambda: self._choose("allow_session"))
+            btn_box.addWidget(allow_session_btn)
 
         allow_once_btn = QPushButton("Allow Once")
         allow_once_btn.setCursor(Qt.PointingHandCursor)
-        allow_once_btn.setStyleSheet("background: rgba(40,110,160,140); border: 1px solid rgba(110,210,248,150); border-radius: 12px; padding: 10px 14px;")
+        allow_once_btn.setStyleSheet(
+            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(32,169,232,225), stop:1 rgba(23,85,165,232)); border: 1px solid #a0efff; font-weight: 700; border-radius: 12px; padding: 10px 14px;"
+            if category in ALWAYS_PROMPT_CATEGORIES
+            else "background: rgba(40,110,160,140); border: 1px solid rgba(110,210,248,150); border-radius: 12px; padding: 10px 14px;"
+        )
         allow_once_btn.clicked.connect(lambda: self._choose("allow_once"))
         btn_box.addWidget(allow_once_btn)
 
@@ -465,7 +477,8 @@ class WorkflowStepConfirmDialog(QDialog):
         pl.setContentsMargins(22, 20, 22, 20)
         pl.setSpacing(10)
 
-        hdr = QLabel(f"▶  Workflow Replay — Step {step_index} of {total_steps}")
+        hdr_text = "⚠  Confirm Action" if total_steps <= 1 else f"▶  Workflow Replay — Step {step_index} of {total_steps}"
+        hdr = QLabel(hdr_text)
         hdr.setStyleSheet("font-size: 13.5pt; font-weight: 700; color: #a5f1ff;")
         pl.addWidget(hdr)
 
@@ -492,7 +505,7 @@ class WorkflowStepConfirmDialog(QDialog):
         approve_btn.clicked.connect(self._on_approve)
         btns.addWidget(approve_btn)
 
-        cancel_btn = QPushButton("✕  Cancel Workflow Replay")
+        cancel_btn = QPushButton("✕  Cancel" if total_steps <= 1 else "✕  Cancel Workflow Replay")
         cancel_btn.setCursor(Qt.PointingHandCursor)
         cancel_btn.setStyleSheet("background: rgba(160, 40, 40, 165); border: 1px solid rgba(255, 100, 100, 165); border-radius: 12px; padding: 10px 14px;")
         cancel_btn.clicked.connect(self._on_cancel)

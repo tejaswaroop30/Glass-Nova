@@ -96,7 +96,12 @@ def _get_uia():
 def _own_pids() -> set:
     pids = {os.getpid()}
     try:
-        pids.add(os.getppid())
+        import psutil
+        ppid = os.getppid()
+        if ppid:
+            pname = (psutil.Process(ppid).name() or "").lower()
+            if "glassnova" in pname or "nova" in pname or pname.startswith("python"):
+                pids.add(ppid)
     except Exception:
         pass
     return pids
@@ -1279,10 +1284,6 @@ def write_in_notepad(text: str, open_if_closed: bool = True) -> Dict[str, Any]:
 
 def type_text_into_ui(text: str, press_enter: bool = False) -> Dict[str, Any]:
     """Types text into the active UI element (auto-focusing open Notepad when appropriate) with UIA readback verification."""
-    action_desc = f"Type text: '{text[:25]}...'" if len(text) > 25 else f"Type text: '{text}'"
-    if not permissions.request_permission("mouse_keyboard", action_desc):
-        return {"ok": False, "verified": False, "message": "Typing permission was denied.", "permission_denied": True}
-
     try:
         s = str(text)
         if not s:
@@ -1291,6 +1292,10 @@ def type_text_into_ui(text: str, press_enter: bool = False) -> Dict[str, Any]:
         notepad_focused = _focus_notepad_if_appropriate(force=False)
         if notepad_focused and not press_enter:
             return write_in_notepad(s, open_if_closed=False)
+
+        action_desc = f"Type text: '{s[:25]}...'" if len(s) > 25 else f"Type text: '{s}'"
+        if not permissions.request_permission("mouse_keyboard", action_desc):
+            return {"ok": False, "verified": False, "message": "Typing permission was denied.", "permission_denied": True}
 
         _focus_top_target_if_nova_focused(prefer_browser=False)
         title_before = get_active_window_title()
@@ -1412,10 +1417,6 @@ from desktop_agent_browser import (
 
 def press_keyboard_hotkey(keys: str) -> Dict[str, Any]:
     """Presses a keyboard shortcut such as 'ctrl+c', 'ctrl+w', or 'win+r'."""
-    action_desc = f"Press shortcut '{keys}'"
-    if not permissions.request_permission("mouse_keyboard", action_desc):
-        return {"ok": False, "verified": False, "message": "Keyboard shortcut permission was denied.", "permission_denied": True}
-
     try:
         key_list = [k.strip().lower() for k in re.split(r"[+, ]+", str(keys or "")) if k.strip()]
         if key_list in (["ctrl", "w"], ["control", "w"], ["ctrl", "f4"]):
@@ -1428,6 +1429,10 @@ def press_keyboard_hotkey(keys: str) -> Dict[str, Any]:
             return browser_tab_action("next_tab")
         if key_list in (["ctrl", "shift", "tab"], ["control", "shift", "tab"]):
             return browser_tab_action("prev_tab")
+
+        action_desc = f"Press shortcut '{keys}'"
+        if not permissions.request_permission("mouse_keyboard", action_desc):
+            return {"ok": False, "verified": False, "message": "Keyboard shortcut permission was denied.", "permission_denied": True}
 
         prefer_browser = key_list in (["ctrl", "r"], ["f5"])
         _focus_top_target_if_nova_focused(prefer_browser=prefer_browser)

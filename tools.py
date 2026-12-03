@@ -34,30 +34,44 @@ def _get_open_explorer_folders():
     """Return local folder Paths currently open in Windows File Explorer windows."""
     folders = []
     try:
+        import comtypes
         import comtypes.client
-        from urllib.parse import unquote
-        shell = comtypes.client.CreateObject("Shell.Application")
-        wins = shell.Windows()
-        for i in range(int(wins.Count)):
-            try:
-                w = wins.Item(i)
-                if not w:
+        com_inited = False
+        try:
+            comtypes.CoInitialize()
+            com_inited = True
+        except Exception:
+            pass
+        try:
+            from urllib.parse import unquote
+            shell = comtypes.client.CreateObject("Shell.Application")
+            wins = shell.Windows()
+            for i in range(int(wins.Count)):
+                try:
+                    w = wins.Item(i)
+                    if not w:
+                        continue
+                    loc_url = str(getattr(w, "LocationURL", "") or "")
+                    if loc_url.lower().startswith("file:///"):
+                        local_p = unquote(loc_url[8:]).replace("/", "\\")
+                        p = Path(local_p)
+                        if p.is_dir() and p not in folders:
+                            folders.append(p)
+                    else:
+                        doc = getattr(w, "Document", None)
+                        folder_obj = getattr(doc, "Folder", None) if doc else None
+                        self_obj = getattr(folder_obj, "Self", None) if folder_obj else None
+                        raw_p = str(getattr(self_obj, "Path", "") or "") if self_obj else ""
+                        if raw_p and Path(raw_p).is_dir() and Path(raw_p) not in folders:
+                            folders.append(Path(raw_p))
+                except Exception:
                     continue
-                loc_url = str(getattr(w, "LocationURL", "") or "")
-                if loc_url.lower().startswith("file:///"):
-                    local_p = unquote(loc_url[8:]).replace("/", "\\")
-                    p = Path(local_p)
-                    if p.is_dir() and p not in folders:
-                        folders.append(p)
-                else:
-                    doc = getattr(w, "Document", None)
-                    folder_obj = getattr(doc, "Folder", None) if doc else None
-                    self_obj = getattr(folder_obj, "Self", None) if folder_obj else None
-                    raw_p = str(getattr(self_obj, "Path", "") or "") if self_obj else ""
-                    if raw_p and Path(raw_p).is_dir() and Path(raw_p) not in folders:
-                        folders.append(Path(raw_p))
-            except Exception:
-                continue
+        finally:
+            if com_inited:
+                try:
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
     except Exception:
         pass
     return folders
@@ -513,7 +527,9 @@ def open_app(app: str):
         "fxsound": "fxsound",
         "powershell": None, "command prompt": None, "cmd": None,
     }
-    if a in ("powershell","command prompt","cmd"):
+    _blocked_shells = {"powershell", "pwsh", "command prompt", "cmd", "wt", "windowsterminal"}
+    a_stem = Path(a).stem.lower() if a else ""
+    if a in _blocked_shells or a_stem in _blocked_shells:
         return _err("For safety, PC does not launch command shells.")
     target = aliases.get(a, app)
     win_hints = {
@@ -538,7 +554,9 @@ def open_app(app: str):
             proc = subprocess.Popen([code_exe], shell=False)
         elif isinstance(target, str) and " " in target and not Path(target).exists():
             import shlex
-            args = shlex.split(target)
+            args = [tok.strip('"').strip("'") for tok in shlex.split(target, posix=False)]
+            if not args or args[0].lower() in _blocked_shells or Path(args[0]).stem.lower() in _blocked_shells:
+                return _err("For safety, PC does not launch command shells.")
             proc = subprocess.Popen(args, shell=False)
         else:
             proc = subprocess.Popen([target], shell=False)
@@ -922,22 +940,36 @@ def _close_file_explorer_windows() -> int:
 
     # Method 1: Shell.Application COM automation (cleanly quits open folder windows only)
     try:
+        import comtypes
         import comtypes.client
-        shell = comtypes.client.CreateObject("Shell.Application")
-        wins = shell.Windows()
-        count = int(wins.Count)
-        for i in range(count - 1, -1, -1):
-            try:
-                w = wins.Item(i)
-                if w is not None:
-                    hwnd = int(getattr(w, "HWND", 0) or 0)
-                    w.Quit()
-                    if hwnd:
-                        closed_hwnds.add(hwnd)
-                    else:
-                        closed_hwnds.add(f"com_{i}")
-            except Exception:
-                continue
+        com_inited = False
+        try:
+            comtypes.CoInitialize()
+            com_inited = True
+        except Exception:
+            pass
+        try:
+            shell = comtypes.client.CreateObject("Shell.Application")
+            wins = shell.Windows()
+            count = int(wins.Count)
+            for i in range(count - 1, -1, -1):
+                try:
+                    w = wins.Item(i)
+                    if w is not None:
+                        hwnd = int(getattr(w, "HWND", 0) or 0)
+                        w.Quit()
+                        if hwnd:
+                            closed_hwnds.add(hwnd)
+                        else:
+                            closed_hwnds.add(f"com_{i}")
+                except Exception:
+                    continue
+        finally:
+            if com_inited:
+                try:
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
     except Exception:
         pass
 
@@ -1312,7 +1344,9 @@ def app_control(action: str, app: str, force: bool = False):
                 f"Attempted to close {app}, but {len(rem_pids)} process(es) and {rem_wins} window(s) are still active."
             )
         if a in ("restart","relaunch"):
-            app_control("close", app)
+            close_res = app_control("close", app)
+            if close_res.get("permission_denied") or not close_res.get("ok"):
+                return close_res
             time.sleep(0.8)
             return open_app(app)
         return _err("Unknown app action. Use open, close, or restart.")
@@ -1367,14 +1401,12 @@ def take_screenshot(path: str = ""):
         return _err(f"Could not capture screenshot: {e}")
 
 def type_text(text: str):
-    if not _check_perm("mouse_keyboard", f"Type text: '{str(text)[:25]}'"):
-        return _err("Mouse and keyboard permission was denied.")
     try:
         from desktop_agent import type_text_into_ui
         res = type_text_into_ui(str(text), press_enter=False)
         if res.get("ok"):
             return _ok(res.get("message", "Typed the requested text."), verified=bool(res.get("verified", False)))
-        return _err(res.get("message", "Could not type text."))
+        return _err(res.get("message", "Could not type text."), permission_denied=bool(res.get("permission_denied", False)))
     except Exception as e:
         return _err(f"Could not type text: {e}")
 
@@ -1384,7 +1416,7 @@ _last_mouse_move_ts = 0.0
 def press_key(key: str):
     global _last_mouse_move_ts
     if not _check_perm("mouse_keyboard", f"Press key '{key}'"):
-        return _err("Mouse and keyboard permission was denied.")
+        return _err("Mouse and keyboard permission was denied.", permission_denied=True)
     try:
         import pyautogui
         aliases = {"return":"enter","esc":"esc","spacebar":"space","windows":"win","control":"ctrl"}
@@ -1416,8 +1448,6 @@ def press_key(key: str):
         return _err(f"Could not press key: {e}")
 
 def hotkey(keys: str):
-    if not _check_perm("mouse_keyboard", f"Press hotkey '{keys}'"):
-        return _err("Mouse and keyboard permission was denied.")
     try:
         from desktop_agent import press_keyboard_hotkey
         return press_keyboard_hotkey(keys)
@@ -1431,31 +1461,31 @@ def click_mouse(x: int = None, y: int = None, button: str = "left", clicks: int 
         from desktop_agent import _physical_click
         ensure_dpi_awareness()
         cur_x, cur_y = pyautogui.position()
-        tx = cur_x if (x is None or int(x) < 0) else int(x)
-        ty = cur_y if (y is None or int(y) < 0) else int(y)
+        tx = cur_x if x is None else int(x)
+        ty = cur_y if y is None else int(y)
         num_clicks = max(1, int(clicks or 1))
         btn = (button or "left").lower().strip()
         if btn not in ("left", "right", "middle"):
             btn = "left"
         if not _check_perm("mouse_keyboard", f"Click mouse ({btn}, {num_clicks}x) at ({tx}, {ty})"):
-            return _err("Mouse and keyboard permission was denied.")
+            return _err("Mouse and keyboard permission was denied.", permission_denied=True)
         _physical_click(tx, ty, button=btn, clicks=num_clicks)
         action_word = "Double-clicked" if num_clicks == 2 else f"Clicked ({btn})"
         return _ok(f"{action_word} at ({tx}, {ty}).", x=tx, y=ty, button=btn, clicks=num_clicks)
     except Exception as e:
         return _err(f"Could not click mouse: {e}")
 
-def mouse_control(action: str, x: int = 0, y: int = 0, dx: int = 0, dy: int = 0,
+def mouse_control(action: str, x: int = None, y: int = None, dx: int = 0, dy: int = 0,
                   button: str = "left", clicks: int = 1, amount: int = 0):
     global _last_mouse_move_ts
     a = action.lower().strip().replace("-", "_").replace(" ", "_")
     if a != "position" and not _check_perm("mouse_keyboard", f"Mouse control: '{action}'"):
-        return _err("Mouse and keyboard permission was denied.")
+        return _err("Mouse and keyboard permission was denied.", permission_denied=True)
     try:
         import pyautogui
         from desktop_agent import _physical_click
         if a in ("move","move_to"):
-            pyautogui.moveTo(int(x), int(y), duration=0.2)
+            pyautogui.moveTo(int(x or 0), int(y or 0), duration=0.2)
             _last_mouse_move_ts = time.monotonic()
             return _ok(f"Moved cursor to {x}, {y} (note: to click this spot, call click_mouse or click_ui_element, do NOT press Enter).")
         if a in ("move_relative","relative_move"):
@@ -1470,15 +1500,15 @@ def mouse_control(action: str, x: int = 0, y: int = 0, dx: int = 0, dy: int = 0,
         if a in ("click","left_click","right_click","middle_click","tap","click_cursor","tap_cursor","click_here"):
             b = {"left_click":"left","right_click":"right","middle_click":"middle"}.get(a,button)
             px, py = pyautogui.position()
-            tx = int(x) if (x and int(x) > 0) else px
-            ty = int(y) if (y and int(y) > 0) else py
+            tx = int(x) if x is not None else px
+            ty = int(y) if y is not None else py
             _physical_click(tx, ty, button=b, clicks=max(1,int(clicks)))
             _last_mouse_move_ts = 0.0
             return _ok(f"Clicked {b} at ({tx}, {ty}).", x=tx, y=ty)
         if a in ("double_click","doubleclick","double_tap"):
             px, py = pyautogui.position()
-            tx = int(x) if (x and int(x) > 0) else px
-            ty = int(y) if (y and int(y) > 0) else py
+            tx = int(x) if x is not None else px
+            ty = int(y) if y is not None else py
             _physical_click(tx, ty, button="left", clicks=2)
             _last_mouse_move_ts = 0.0
             return _ok(f"Double-clicked at ({tx}, {ty}).", x=tx, y=ty)
@@ -1488,7 +1518,7 @@ def mouse_control(action: str, x: int = 0, y: int = 0, dx: int = 0, dy: int = 0,
             if a=="scroll_down": amt=-abs(amt or 3)
             pyautogui.scroll(amt); return _ok("Scrolled.")
         if a=="drag":
-            pyautogui.moveTo(int(x),int(y),duration=0.2); pyautogui.dragRel(int(dx),int(dy),duration=0.5,button=button); return _ok("Dragged.")
+            pyautogui.moveTo(int(x or 0),int(y or 0),duration=0.2); pyautogui.dragRel(int(dx),int(dy),duration=0.5,button=button); return _ok("Dragged.")
         if a=="position":
             px,py=pyautogui.position(); return _ok("Current cursor position.",x=px,y=py)
         return _err("Unknown mouse action.")

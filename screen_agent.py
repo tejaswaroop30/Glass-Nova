@@ -255,8 +255,23 @@ def capture_screen_with_metadata(max_dimension: int = 1600, quality: int = 80, p
     # Method 1: Windows GDI BitBlt (direct Win32 desktop DC grab, reliable across sessions & multi-monitor aware)
     try:
         import ctypes
+        from ctypes import wintypes
         user32 = ctypes.windll.user32
         gdi32 = ctypes.windll.gdi32
+        user32.GetDC.argtypes = [wintypes.HWND]
+        user32.GetDC.restype = wintypes.HDC
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.ReleaseDC.restype = ctypes.c_int
+        user32.OpenDesktopW.restype = wintypes.HANDLE
+        user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteDC.argtypes = [wintypes.HDC]
 
         # Ensure the calling thread is attached to the interactive desktop station
         hdesk = None
@@ -267,66 +282,76 @@ def capture_screen_with_metadata(max_dimension: int = 1600, quality: int = 80, p
         except Exception:
             pass
 
-        w = sw if sw > 0 else user32.GetSystemMetrics(0)
-        h = sh if sh > 0 else user32.GetSystemMetrics(1)
-        if w > 0 and h > 0:
-            hdc = user32.GetDC(0)
-            if hdc:
+        try:
+            w = sw if sw > 0 else user32.GetSystemMetrics(0)
+            h = sh if sh > 0 else user32.GetSystemMetrics(1)
+            if w > 0 and h > 0:
+                hdc = user32.GetDC(0)
+                if hdc:
+                    mdc = None
+                    bmp = None
+                    old_bmp = None
+                    try:
+                        mdc = gdi32.CreateCompatibleDC(hdc)
+                        bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+                        old_bmp = gdi32.SelectObject(mdc, bmp)
+                        gdi32.BitBlt(mdc, 0, 0, w, h, hdc, ox, oy, 0x00CC0020 | 0x40000000)
+
+                        class BITMAPINFOHEADER(ctypes.Structure):
+                            _fields_ = [
+                                ('biSize', ctypes.c_uint32),
+                                ('biWidth', ctypes.c_int32),
+                                ('biHeight', ctypes.c_int32),
+                                ('biPlanes', ctypes.c_uint16),
+                                ('biBitCount', ctypes.c_uint16),
+                                ('biCompression', ctypes.c_uint32),
+                                ('biSizeImage', ctypes.c_uint32),
+                                ('biXPelsPerMeter', ctypes.c_int32),
+                                ('biYPelsPerMeter', ctypes.c_int32),
+                                ('biClrUsed', ctypes.c_uint32),
+                                ('biClrImportant', ctypes.c_uint32),
+                            ]
+
+                        bmi = BITMAPINFOHEADER()
+                        bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+                        bmi.biWidth = w
+                        bmi.biHeight = -h
+                        bmi.biPlanes = 1
+                        bmi.biBitCount = 32
+                        bmi.biCompression = 0
+
+                        buf = ctypes.create_string_buffer(w * h * 4)
+                        gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
+
+                        img = Image.frombuffer('RGBA', (w, h), buf, 'raw', 'BGRA', 0, 1).convert('RGB')
+                        colors = img.getcolors(maxcolors=2)
+                        # If GDI returned a blank/black screen due to non-interactive station, fall through
+                        if not (colors and len(colors) == 1):
+                            data, iw, ih = _resize_and_encode_jpeg(img, max_dimension, quality)
+                            if data and len(data) > 1000:
+                                sw, sh = w, h
+                                return _pack(data, iw, ih, "gdi")
+                    finally:
+                        if mdc and old_bmp:
+                            gdi32.SelectObject(mdc, old_bmp)
+                        if bmp:
+                            gdi32.DeleteObject(bmp)
+                        if mdc:
+                            gdi32.DeleteDC(mdc)
+                        user32.ReleaseDC(0, hdc)
+        finally:
+            if hdesk:
                 try:
-                    mdc = gdi32.CreateCompatibleDC(hdc)
-                    bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
-                    gdi32.SelectObject(mdc, bmp)
-                    gdi32.BitBlt(mdc, 0, 0, w, h, hdc, ox, oy, 0x00CC0020 | 0x40000000)
-
-                    class BITMAPINFOHEADER(ctypes.Structure):
-                        _fields_ = [
-                            ('biSize', ctypes.c_uint32),
-                            ('biWidth', ctypes.c_int32),
-                            ('biHeight', ctypes.c_int32),
-                            ('biPlanes', ctypes.c_uint16),
-                            ('biBitCount', ctypes.c_uint16),
-                            ('biCompression', ctypes.c_uint32),
-                            ('biSizeImage', ctypes.c_uint32),
-                            ('biXPelsPerMeter', ctypes.c_int32),
-                            ('biYPelsPerMeter', ctypes.c_int32),
-                            ('biClrUsed', ctypes.c_uint32),
-                            ('biClrImportant', ctypes.c_uint32),
-                        ]
-
-                    bmi = BITMAPINFOHEADER()
-                    bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-                    bmi.biWidth = w
-                    bmi.biHeight = -h
-                    bmi.biPlanes = 1
-                    bmi.biBitCount = 32
-                    bmi.biCompression = 0
-
-                    buf = ctypes.create_string_buffer(w * h * 4)
-                    gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
-                    gdi32.DeleteObject(bmp)
-                    gdi32.DeleteDC(mdc)
-
-                    img = Image.frombuffer('RGBA', (w, h), buf, 'raw', 'BGRA', 0, 1).convert('RGB')
-                    colors = img.getcolors(maxcolors=2)
-                    # If GDI returned a blank/black screen due to non-interactive station, fall through
-                    if not (colors and len(colors) == 1):
-                        data, iw, ih = _resize_and_encode_jpeg(img, max_dimension, quality)
-                        if data and len(data) > 1000:
-                            sw, sh = w, h
-                            return _pack(data, iw, ih, "gdi")
-                finally:
-                    user32.ReleaseDC(0, hdc)
-                    if hdesk:
-                        try:
-                            user32.CloseDesktop(hdesk)
-                        except Exception:
-                            pass
+                    user32.CloseDesktop(hdesk)
+                except Exception:
+                    pass
     except Exception:
         pass
 
     # Method 2: PIL ImageGrab fallback (primary screen to match coordinate space)
     try:
         img = ImageGrab.grab(all_screens=False)
+        ox, oy = 0, 0
         sw, sh = img.size
         data, iw, ih = _resize_and_encode_jpeg(img, max_dimension, quality)
         return _pack(data, iw, ih, "imagegrab")
@@ -342,7 +367,9 @@ def capture_screen_with_metadata(max_dimension: int = 1600, quality: int = 80, p
             pix = screen.grabWindow(0)
             if not pix.isNull():
                 qimg = pix.toImage()
-                iw, ih = qimg.width(), qimg.height()
+                ox, oy = 0, 0
+                sw, sh = qimg.width(), qimg.height()
+                iw, ih = sw, sh
                 if max(iw, ih) > max_dimension:
                     qimg = qimg.scaled(max_dimension, max_dimension, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                     iw, ih = qimg.width(), qimg.height()
@@ -357,7 +384,9 @@ def capture_screen_with_metadata(max_dimension: int = 1600, quality: int = 80, p
         pass
 
     # Method 4: Fallback image
+    ox, oy = 0, 0
     img = Image.new("RGB", (1280, 720), color=(20, 20, 30))
+    sw, sh = 1280, 720
     data, iw, ih = _resize_and_encode_jpeg(img, max_dimension, quality)
     return _pack(data, iw, ih, "fallback")
 
@@ -449,14 +478,18 @@ def capture_region_jpeg(rect_or_box, max_dimension: int = 1400, quality: int = 8
     # Method 3: Crop from full capture
     full = capture_screen_with_metadata(max_dimension=2400, quality=quality)
     im = Image.open(io.BytesIO(full["bytes"])).convert("RGB")
+    ox = int(full.get("origin_x", 0))
+    oy = int(full.get("origin_y", 0))
     sw = max(1, int(full.get("screen_width", im.width)))
     sh = max(1, int(full.get("screen_height", im.height)))
     sx = im.width / float(sw)
     sy = im.height / float(sh)
-    left = max(0, min(im.width - 1, int(round(rx * sx))))
-    top = max(0, min(im.height - 1, int(round(ry * sy))))
-    right = max(left + 1, min(im.width, int(round((rx + rw) * sx))))
-    bottom = max(top + 1, min(im.height, int(round((ry + rh) * sy))))
+    rel_x = rx - ox
+    rel_y = ry - oy
+    left = max(0, min(im.width - 1, int(round(rel_x * sx))))
+    top = max(0, min(im.height - 1, int(round(rel_y * sy))))
+    right = max(left + 1, min(im.width, int(round((rel_x + rw) * sx))))
+    bottom = max(top + 1, min(im.height, int(round((rel_y + rh) * sy))))
     cropped = im.crop((left, top, right, bottom))
     data, _, _ = _resize_and_encode_jpeg(cropped, max_dimension, quality)
     return data

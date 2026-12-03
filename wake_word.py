@@ -35,6 +35,7 @@ class WakeWordListener:
         self._paused_event = threading.Event()
         self._stream_active = threading.Event()
         self._state_lock = threading.RLock()
+        self._rec_lock = threading.Lock()
         self._model = None
         self._recognizer = None
         self._last_trigger_time = 0.0
@@ -71,11 +72,12 @@ class WakeWordListener:
             return False
 
     def _reset_recognizer(self):
-        if self._recognizer is not None:
-            try:
-                self._recognizer.Reset()
-            except Exception:
-                pass
+        with self._rec_lock:
+            if self._recognizer is not None:
+                try:
+                    self._recognizer.Reset()
+                except Exception:
+                    pass
 
     def _set_ducker_listening(self, active: bool, stop_ducker: bool = False):
         try:
@@ -187,8 +189,11 @@ class WakeWordListener:
                             continue
 
                         now = time.monotonic()
-                        if self._recognizer.AcceptWaveform(data):
-                            res = json.loads(self._recognizer.Result() or "{}")
+                        with self._rec_lock:
+                            accepted = self._recognizer.AcceptWaveform(data) if self._recognizer is not None else False
+                            raw_res = (self._recognizer.Result() if accepted else self._recognizer.PartialResult()) if self._recognizer is not None else "{}"
+                        if accepted:
+                            res = json.loads(raw_res or "{}")
                             text = res.get("text", "").lower().strip()
                             if self._check_wake_text(text):
                                 self._reset_recognizer()
@@ -202,7 +207,7 @@ class WakeWordListener:
                                 wake_hit = True
                                 break
                         else:
-                            partial = json.loads(self._recognizer.PartialResult() or "{}")
+                            partial = json.loads(raw_res or "{}")
                             p_text = partial.get("partial", "").lower().strip()
                             if p_text != last_partial_text:
                                 last_partial_text = p_text

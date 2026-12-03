@@ -220,7 +220,7 @@ class Nova(QMainWindow):
         for pg in (self._overview(), self._chat(), self._tasks(), self._tools(), self._settings()): self.stack.addWidget(pg)
         right.addWidget(self.stack, 1); self.change_page(0); self.apply_ui_theme(self.theme_key, persist=False)
         self.grip = QSizeGrip(self.root); self.grip.setFixedSize(16, 16); self._glass_text()
-        self.pill = NavPill(side); self.pill.lower(); self.pill.hide(); curve = QEasingCurve(QEasingCurve.OutBack); curve.setOvershoot(1.1)
+        self.pill = NavPill(side); self.pill.set_theme(self.theme_key); self.pill.lower(); self.pill.hide(); curve = QEasingCurve(QEasingCurve.OutBack); curve.setOvershoot(1.1)
         self.pill_anim = QPropertyAnimation(self.pill, b'geometry', self); self.pill_anim.setDuration(430); self.pill_anim.setEasingCurve(curve)
         self.boost_anim = QVariantAnimation(self, startValue=1.0, endValue=0.0, duration=560, valueChanged=self.pill.set_boost); self.boost_anim.setEasingCurve(QEasingCurve.OutCubic)
         self._layout_mode()
@@ -392,15 +392,20 @@ class Nova(QMainWindow):
             self.send_cmd(cmd='set_ai_mode', mode=desired_mode)
 
         api_key = str(cfg.get('api_key') or '').strip()
+        need_backend_restart = False
         if desired_mode == 'hybrid' and api_key:
             ok, msg = save_gemini_api_key(api_key)
             if ok:
                 env = self.process.processEnvironment()
                 env.insert('GEMINI_API_KEY', api_key)
                 self.process.setProcessEnvironment(env)
+                need_backend_restart = True
                 self.append_log('[Setup] Saved Gemini API key to %APPDATA%\\PC_Complete_Assistant\\.env.')
             else:
                 self.append_log(f'[Setup] API key not saved: {msg}')
+        if need_backend_restart and self.backend_running():
+            self.shutdown_backend()
+            QTimer.singleShot(250, self.ensure_backend)
 
         # 2. Interaction style (Voice + Chat vs Text-Only Mode)
         want_text_only = bool(cfg.get('text_only', False))
@@ -966,40 +971,11 @@ class Nova(QMainWindow):
         wt_v.addLayout(wt_btns)
         bottom_row.addWidget(wt_p, 1)
 
-        # Reusable Semantic Workflows compact panel
-        wf_p, wf_v = self.panel('⚙  Reusable Workflows', 'Record & replay routines with per-step approval.')
-        self.workflow_view = self.textbox('No saved workflows yet. Start recording or refresh.')
-        self.workflow_view.setMinimumHeight(60)
-        wf_v.addWidget(self.workflow_view, 1)
-        wf_btns1 = QHBoxLayout(); wf_btns1.setSpacing(6)
-        self.wf_rec_btn = self.button('●  Record', self._ui_toggle_workflow_recording, 'primary')
-        self.wf_rec_btn.setStyleSheet('text-align:center;padding:7px 10px;')
-        wf_btns1.addWidget(self.wf_rec_btn, 1)
-        for lbl, fn in (('▶  Replay', self._ui_replay_workflow), ('■  Cancel', self._ui_cancel_workflow_replay)):
-            b = self.button(lbl, fn)
-            b.setStyleSheet('text-align:center;padding:7px 10px;')
-            wf_btns1.addWidget(b, 1)
-        wf_v.addLayout(wf_btns1)
-        wf_btns2 = QHBoxLayout(); wf_btns2.setSpacing(6)
-        for lbl, fn in (
-            ('✏  Edit', self._ui_edit_workflow),
-            ('📦  Templates', self._ui_open_workflow_templates),
-            ('🪲  Dry-Run', self._ui_debug_workflow),
-        ):
-            b = self.button(lbl, fn)
-            b.setStyleSheet('text-align:center;padding:7px 10px;')
-            wf_btns2.addWidget(b, 1)
-        for tip, lbl, fn in (('Delete selected workflow', '🗑', self._ui_delete_workflow), ('Refresh workflows', '↻', self._ui_refresh_workflows)):
-            b = self.button(lbl, fn)
-            b.setToolTip(tip)
-            b.setFixedWidth(36)
-            b.setStyleSheet('text-align:center;padding:7px 0;')
-            wf_btns2.addWidget(b)
-        wf_v.addLayout(wf_btns2)
-        bottom_row.addWidget(wf_p, 1)
+        # Reusable Workflows UI removed for a cleaner Computer Tools workspace
+        self.workflow_view = None
+        self.wf_rec_btn = None
 
         v.addLayout(bottom_row, 1)
-        QTimer.singleShot(250, self._ui_refresh_workflows)
         return w
 
     def _settings(self):
@@ -1298,15 +1274,26 @@ class Nova(QMainWindow):
 
     def _on_spotlight_context_action(self, kind: str, payload: str, window_title: str = ''):
         if kind == 'fix_error':
+            if hasattr(self, 'spotlight') and self.spotlight is not None:
+                self.spotlight.begin_prompt('Fix Error on Screen')
             self.run_error_doctor(window_title=window_title, from_spotlight=True)
         elif kind == 'snap_solve':
             self.start_snap_to_solve()
         elif kind == 'skip_ad':
-            self._spotlight_turn_active = bool(self.send_text_message('skip youtube ad'))
+            if hasattr(self, 'spotlight') and self.spotlight is not None:
+                self.spotlight.begin_prompt('Skip YouTube Ad')
+            self.send_text_message('skip youtube ad', from_spotlight=True)
         elif kind == 'clipboard':
             self.open_smart_clipboard_ai()
+            if payload and hasattr(self, 'spotlight') and self.spotlight is not None and getattr(self.spotlight, '_clipboard_text', ''):
+                clip_txt = self.spotlight._clipboard_text
+                self.spotlight.clear_clipboard_context()
+                self.spotlight.begin_prompt(f"[📋 {payload}]")
+                self._on_spotlight_clipboard_action(payload, clip_txt)
         elif payload:
-            self._spotlight_turn_active = bool(self.send_text_message(payload))
+            if hasattr(self, 'spotlight') and self.spotlight is not None:
+                self.spotlight.begin_prompt(payload)
+            self.send_text_message(payload, from_spotlight=True)
 
     def activate_workspace_mode(self, mode_id: str, launch_apps: bool = True):
         mid = str(mode_id or '').strip().lower()
@@ -1369,7 +1356,7 @@ class Nova(QMainWindow):
         wt = window_title or get_foreground_window_title()
         prompt = build_error_doctor_prompt(wt)
         if from_spotlight:
-            self._spotlight_turn_active = bool(self.send_text_message(prompt))
+            self.send_text_message(prompt, from_spotlight=True)
         else:
             self.open_chat_page()
             self.send_text_message(prompt)
@@ -1378,9 +1365,7 @@ class Nova(QMainWindow):
         if hasattr(self, 'spotlight') and self.spotlight is not None and self.spotlight.isVisible():
             self.spotlight.hide()
         prompt = build_snap_solve_prompt(hint)
-        if hasattr(self, 'point_question_input') and self.point_question_input is not None:
-            self.point_question_input.setText(prompt)
-        self.start_screen_pointing_ui()
+        self.start_screen_pointing_ui(question=prompt)
 
     def toggle_lecture_copilot(self):
         if not self.lecture_session.active:
@@ -1472,7 +1457,7 @@ class Nova(QMainWindow):
         return True
 
     def _on_spotlight_submitted(self, msg: str):
-        self._spotlight_turn_active = bool(self.send_text_message(msg))
+        self.send_text_message(msg, from_spotlight=True)
 
     def open_smart_clipboard_ai(self):
         if not hasattr(self, 'spotlight') or self.spotlight is None:
@@ -1565,6 +1550,10 @@ class Nova(QMainWindow):
                     if hasattr(self, 'clipboard_ai_btn') and self.clipboard_ai_btn is not None:
                         self.clipboard_ai_btn.setText('📋  Smart Clipboard AI (Ctrl + Alt + C)')
             # Prevent double-triggering when the main window is focused and Win32 global hotkeys are active
+            if hasattr(self, '_companion_shortcut') and self._companion_shortcut is not None:
+                self._companion_shortcut.setEnabled(not r1)
+            if hasattr(self, '_point_shortcut') and self._point_shortcut is not None:
+                self._point_shortcut.setEnabled(not r2)
             if hasattr(self, '_spotlight_shortcut') and self._spotlight_shortcut is not None:
                 self._spotlight_shortcut.setEnabled(not r3)
             if hasattr(self, '_clipboard_shortcut') and self._clipboard_shortcut is not None:
@@ -2170,6 +2159,8 @@ class Nova(QMainWindow):
         elif self.process.state() == QProcess.Starting: self._pending.append(data)        # sent as soon as the process is up
     def _backend_started(self):
         self.process.write((json.dumps({'cmd': 'voice_output', 'on': self.voice_output}) + '\n').encode('utf-8'))
+        if getattr(self, 'ai_mode', 'hybrid') != 'hybrid':
+            self.process.write((json.dumps({'cmd': 'set_ai_mode', 'mode': self.ai_mode}) + '\n').encode('utf-8'))
         if self.text_mode_active:
             self.process.write((json.dumps({'cmd': 'text_mode_sync', 'active': True}) + '\n').encode('utf-8'))
         self.process.write((json.dumps({
@@ -2246,7 +2237,17 @@ class Nova(QMainWindow):
         t, text = ev.get('t'), str(ev.get('text', ''))
         if t == 'user':
             self._chat_stream('voice', text)
-            self._live_voice_buf = getattr(self, '_live_voice_buf', '') + text
+            prev_buf = getattr(self, '_live_voice_buf', '')
+            if (
+                prev_buf
+                and text
+                and not prev_buf.endswith(' ')
+                and not text.startswith(' ')
+                and text[0] not in ("'", "’", ",", ".", "!", "?", ";", ":")
+            ):
+                self._live_voice_buf = prev_buf + ' ' + text
+            else:
+                self._live_voice_buf = prev_buf + text
             wf_dlg = getattr(self, '_active_wf_confirm_dlg', None)
             if wf_dlg is not None and wf_dlg.isVisible() and not getattr(self, '_active_perm_dialogs', None):
                 decision = parse_voice_confirmation(self._live_voice_buf)
@@ -2383,7 +2384,9 @@ class Nova(QMainWindow):
         elif t == 'perm_notification':
             cat = ev.get('category', '')
             desc = ev.get('desc', '')
-            self.append_log(f"[Voice Permission Granted] {cat}: {desc}")
+            dec = str(ev.get('decision', '') or '').strip().lower()
+            tag = "Voice Permission Denied" if dec == "deny" else "Voice Permission"
+            self.append_log(f"[{tag}] {cat}: {desc}")
             self._refresh_perms_ui()
         elif t == 'perm_voice_resolved':
             req_id = ev.get('id')
@@ -2395,6 +2398,11 @@ class Nova(QMainWindow):
             if dlg is not None:
                 dlg._choose(decision)
             self._refresh_perms_ui()
+        elif t == 'perm_timeout':
+            req_id = ev.get('id')
+            dlg = self._active_perm_dialogs.get(req_id)
+            if dlg is not None:
+                dlg._choose('deny')
         elif t == 'perm_request':
             req_id = ev.get('id')
             cat = ev.get('category', '')
@@ -2471,6 +2479,12 @@ class Nova(QMainWindow):
             except Exception:
                 pass
         self._voice_btn_text(); self._refresh_status(); self.set_orb_state('idle'); self.append_log('Assistant stopped.')
+        self._spotlight_turn_active = False
+        if hasattr(self, 'spotlight') and self.spotlight is not None:
+            if crashed:
+                self.spotlight.show_error(f'Assistant stopped unexpectedly (exit code {code}).')
+            else:
+                self.spotlight.finish_reply()
         if crashed: self._chat_error(f'The assistant stopped unexpectedly (exit code {code}). Your next message will start it again. See Settings → logs for details.')
         else: self._chat_dirty()
 
@@ -2605,9 +2619,11 @@ class Nova(QMainWindow):
         bar = self.chatlog.verticalScrollBar(); bar.setValue(bar.maximum())
 
     # -- typed chat: sent into the SAME live session the microphone uses
-    def send_text_message(self, msg: str):
+    def send_text_message(self, msg: str, from_spotlight: bool = False):
         msg = str(msg or '').strip()
         if not msg:
+            if from_spotlight:
+                self._spotlight_turn_active = False
             return False
         if hasattr(self, 'lecture_session') and self.lecture_session.active:
             self.lecture_session.add_chunk(msg)
@@ -2621,14 +2637,22 @@ class Nova(QMainWindow):
                 done_msg = '⏹ Stopped Focus Mode timer.'
                 self.chat_entries.append({'role': 'model', 'text': done_msg, 'open': False}); del self.chat_entries[:-300]
                 self._chat_dirty()
+                if hasattr(self, 'spotlight') and self.spotlight is not None and self.spotlight.isVisible():
+                    self.spotlight.show_reply(done_msg)
+            self._spotlight_turn_active = False
             return True
         if self.handle_nova_ui_voice_command(msg):
+            self._spotlight_turn_active = False
             return True
         if not self.ensure_backend():
+            if from_spotlight:
+                self._spotlight_turn_active = False
             return False
         self._chat_close('voice'); self._chat_close('model')
         self.chat_entries.append({'role': 'you', 'text': msg, 'open': False}); del self.chat_entries[:-300]
         self._awaiting_reply = True; self._chat_dirty(); self.set_orb_state('thinking')
+        if from_spotlight:
+            self._spotlight_turn_active = True
         self._save_chat_history()
         self.send_cmd(cmd='text', text=msg)
         return True
@@ -2900,6 +2924,8 @@ class Nova(QMainWindow):
             self.append_log(f"[Point at Screen] {answer}")
             self.chat_entries.append({'role': 'model', 'text': f"[Point at Screen] {answer}", 'open': False})
             self._chat_dirty()
+            self._save_chat_history()
+            self.open_chat_page()
 
         self._active_region_selector = self.screen_pointing_service.select_and_explain(q, _on_point_result)
 
@@ -2998,9 +3024,9 @@ class Nova(QMainWindow):
         self._workflow_recording = bool(ev.get('recording', False))
         rec_steps = int(ev.get('recorded_steps', 0))
         self._saved_workflows_cache = list(ev.get('workflows') or [])
-        if hasattr(self, 'wf_rec_btn'):
+        if getattr(self, 'wf_rec_btn', None) is not None:
             self.wf_rec_btn.setText(f'■  Stop & Save ({rec_steps} steps)' if self._workflow_recording else '●  Start Recording')
-        if not hasattr(self, 'workflow_view'):
+        if getattr(self, 'workflow_view', None) is None:
             return
         lines = []
         if self._workflow_recording:

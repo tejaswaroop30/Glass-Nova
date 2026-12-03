@@ -12,7 +12,11 @@ from screen_agent import ensure_dpi_awareness, get_screen_metrics
 
 def _da():
     """Resolve the parent desktop_agent module so unittest.mock.patch.object(desktop_agent, ...) works seamlessly."""
-    return sys.modules.get("desktop_agent")
+    mod = sys.modules.get("desktop_agent")
+    if mod is None:
+        import importlib
+        mod = importlib.import_module("desktop_agent")
+    return mod
 
 
 def _call_da(name: str, fallback=None):
@@ -344,13 +348,19 @@ def browser_tab_action(action: str, target: str = "") -> Dict[str, Any]:
             "window_after": title_after,
         }
 
-    return close_browser_tab(target or a)
+    return {"ok": False, "verified": False, "message": f"Unknown browser tab action: '{action}'."}
 
 
 def _parse_timestamp_to_seconds(timestamp: str = "", seconds: Optional[int] = None) -> Optional[int]:
     """Parse spoken or formatted timestamps like '1:45', '1.45', '1 minute 45 seconds', '90s' into total seconds."""
-    if seconds is not None and int(seconds) >= 0:
-        return int(seconds)
+    if seconds is not None:
+        try:
+            sec_val = int(seconds)
+            if sec_val >= 0:
+                return sec_val
+        except (ValueError, TypeError):
+            if not timestamp:
+                timestamp = str(seconds)
     raw = str(timestamp or "").strip().lower()
     if not raw:
         return None

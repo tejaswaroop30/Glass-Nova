@@ -10,6 +10,7 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Callable, Optional
 import json
+import re
 import time
 import uuid
 
@@ -56,7 +57,10 @@ FORBIDDEN_SECRET_KEYS = frozenset({
 })
 
 _SECRET_VALUE_PATTERNS = (
-    "api_key=", "apikey=", "password=", "passwd=", "bearer ", "sk-", "aiza",
+    "api_key=", "apikey=", "password=", "passwd=", "bearer ", "aiza",
+)
+_SECRET_VALUE_REGEXES = (
+    re.compile(r"\bsk-[a-z0-9_-]{16,}\b", re.I),
 )
 
 
@@ -66,10 +70,10 @@ def _contains_sensitive_data(arguments: dict[str, Any], description: str = "") -
         if key_low in FORBIDDEN_SECRET_KEYS or any(f in key_low for f in ("password", "passwd", "token", "api_key", "secret", "cvv", "credit_card")):
             return True
         val_low = str(v).lower()
-        if any(pat in val_low for pat in _SECRET_VALUE_PATTERNS):
+        if any(pat in val_low for pat in _SECRET_VALUE_PATTERNS) or any(rx.search(val_low) for rx in _SECRET_VALUE_REGEXES):
             return True
     desc_low = (description or "").lower()
-    if any(pat in desc_low for pat in _SECRET_VALUE_PATTERNS):
+    if any(pat in desc_low for pat in _SECRET_VALUE_PATTERNS) or any(rx.search(desc_low) for rx in _SECRET_VALUE_REGEXES):
         return True
     return False
 
@@ -95,7 +99,7 @@ class WorkflowRecorder:
     def __init__(self, allowed_actions: Optional[set[str] | frozenset[str]] = None):
         self._active = False
         self._steps: list[WorkflowStep] = []
-        self._allowed = allowed_actions
+        self._allowed = ALLOWLISTED_WORKFLOW_ACTIONS if allowed_actions is None else allowed_actions
 
     @property
     def is_recording(self) -> bool:
@@ -152,7 +156,12 @@ class WorkflowStore:
             self.directory = fallback.resolve()
 
     def save(self, workflow: Workflow) -> Path:
-        path = self.directory / f"{workflow.workflow_id}.json"
+        clean_id = Path(str(workflow.workflow_id or "")).name
+        if not clean_id or clean_id in (".", ".."):
+            raise ValueError("Invalid workflow_id.")
+        path = (self.directory / f"{clean_id}.json").resolve()
+        if path.parent != self.directory:
+            raise ValueError("Workflow must be saved inside Nova's workflows directory.")
         payload = {
             "version": getattr(workflow, "version", 1),
             "workflow_id": workflow.workflow_id,

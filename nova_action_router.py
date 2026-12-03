@@ -275,7 +275,9 @@ class ApprovedActionBroker:
             return {"ok": False, "verified": False, "denied": True, "message": "User declined this action."}
         if self.permission_checker and name in ACTION_SCHEMAS:
             perm_cat = ACTION_SCHEMAS[name].get("permission")
-            if perm_cat:
+            # Avoid double-prompting on delete_file(confirm=False) before the tool asks for confirmation
+            skip_pre_perm = (name == "delete_file" and not bool(args.get("confirm", False)))
+            if perm_cat and not skip_pre_perm:
                 desc = str(action.get("description") or f"Execute {name}")
                 if not self.permission_checker(perm_cat, desc):
                     return {
@@ -549,8 +551,8 @@ def match_offline_command(user_text: str) -> dict[str, Any] | None:
         return {"action": "window_control", "arguments": {"action": "close"}, "description": "Close active window"}
     if any(p in clean for p in ("switch window", "next window", "alt tab")):
         return {"action": "window_control", "arguments": {"action": "switch"}, "description": "Switch active window"}
-    if any(p in clean for p in ("show desktop", "minimize all windows", "go to desktop")):
-        return {"action": "window_control", "arguments": {"action": "show_desktop"}, "description": "Show desktop"}
+    if any(p in clean for p in ("show desktop", "minimize all windows")):
+        return {"action": "press_keyboard_hotkey", "arguments": {"keys": "win+d"}, "description": "Show desktop"}
 
     # 9. List or open common folders & create folder offline
     m_mkdir = re.match(r"^(?:create|make|new)\s+folder\s+(.+)$", clean)

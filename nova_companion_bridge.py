@@ -13,11 +13,13 @@ class CompanionBridge:
         show_companion: Callable[[], None],
         hide_companion: Callable[[], None],
         bring_main_window_forward: Callable[[], None],
+        is_visible: Optional[Callable[[], bool]] = None,
     ):
         self._show = show_companion
         self._hide = hide_companion
         self._bring_forward = bring_main_window_forward
-        self.visible = False
+        self._is_visible_cb = is_visible
+        self.visible = bool(is_visible()) if callable(is_visible) else False
 
     def show(self) -> None:
         self._show()
@@ -28,7 +30,8 @@ class CompanionBridge:
         self.visible = False
 
     def toggle(self) -> None:
-        self.hide() if self.visible else self.show()
+        cur = bool(self._is_visible_cb()) if callable(self._is_visible_cb) else self.visible
+        self.hide() if cur else self.show()
 
     def on_wake_word(self) -> None:
         """Connect to the existing WakeWordListener(on_detected=...)."""

@@ -133,6 +133,9 @@ def _is_protected_path(p: Path) -> str:
         if low == exe_dir_low or low.startswith(exe_dir_low + "\\"):
             return f"Refusing operation inside Glass Nova installation directory '{resolved}'."
 
+    state_dir_low = str((Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "PC_Complete_Assistant").resolve()).lower().rstrip("\\/")
+    if low == state_dir_low or low.startswith(state_dir_low + "\\"):
+        return f"Refusing operation inside Glass Nova private state directory '{resolved}'."
     if low == app_root_low or low.startswith(app_root_low + "\\"):
         return f"Refusing operation inside Glass Nova application directory '{resolved}'."
     if low in protected_roots:
@@ -146,7 +149,7 @@ def _is_protected_path(p: Path) -> str:
 
 def create_folder(path: str):
     if not _check_perm("file_modify", f"Create folder '{path}'"):
-        return _err("File modification permission was denied.")
+        return _err("File modification permission was denied.", permission_denied=True)
     try:
         p = _resolve_path(path)
         prot = _is_protected_path(p)
@@ -180,7 +183,7 @@ def list_folder(path: str = "downloads"):
 
 def rename_file(path: str, new_name: str):
     if not _check_perm("file_modify", f"Rename '{path}' to '{new_name}'"):
-        return _err("File modification permission was denied.")
+        return _err("File modification permission was denied.", permission_denied=True)
     try:
         src = _resolve_path(path)
         guard_src = _is_protected_path(src)
@@ -205,7 +208,7 @@ def rename_file(path: str, new_name: str):
 
 def copy_file(source: str, destination: str):
     if not _check_perm("file_modify", f"Copy '{source}' to '{destination}'"):
-        return _err("File modification permission was denied.")
+        return _err("File modification permission was denied.", permission_denied=True)
     try:
         import shutil
         src = _resolve_path(source)
@@ -236,7 +239,7 @@ def copy_file(source: str, destination: str):
 
 def move_file(source: str, destination: str):
     if not _check_perm("file_modify", f"Move '{source}' to '{destination}'"):
-        return _err("File modification permission was denied.")
+        return _err("File modification permission was denied.", permission_denied=True)
     try:
         import shutil
         src = _resolve_path(source)
@@ -284,7 +287,7 @@ def delete_file(path: str, confirm: bool = False):
 
 def write_text_file(filename: str, text: str):
     if not _check_perm("file_modify", f"Write text file '{filename}'"):
-        return _err("File modification permission was denied.")
+        return _err("File modification permission was denied.", permission_denied=True)
     try:
         p = WORKSPACE / Path(filename).name
         p.write_text(str(text), encoding="utf-8")
@@ -396,7 +399,6 @@ def _clipboard_set_text(text: str):
     try:
         user32.EmptyClipboard()
         if not user32.SetClipboardData(CF_UNICODETEXT, hmem):
-            kernel32.GlobalFree(hmem)
             raise OSError("Windows could not set clipboard data.")
         hmem = None
     finally:
