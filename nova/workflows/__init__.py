@@ -12,6 +12,8 @@ __all__ = [
     "WorkflowRecorder",
     "WorkflowStore",
     "WorkflowPlayer",
+    "WorkflowTemplate",
+    "WorkflowDebugTrace",
     "ALLOWLISTED_WORKFLOW_ACTIONS",
     "instantiate_template",
     "list_workflow_templates",
@@ -23,6 +25,7 @@ __all__ = [
 # Re-export all public names from nova_workflows
 for _name in (
     "WorkflowRecorder", "WorkflowStore", "WorkflowPlayer",
+    "WorkflowTemplate", "WorkflowDebugTrace",
     "ALLOWLISTED_WORKFLOW_ACTIONS", "instantiate_template", "list_workflow_templates",
     "WorkflowDebugger",
 ):

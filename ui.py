@@ -971,11 +971,40 @@ class Nova(QMainWindow):
         wt_v.addLayout(wt_btns)
         bottom_row.addWidget(wt_p, 1)
 
-        # Reusable Workflows UI removed for a cleaner Computer Tools workspace
-        self.workflow_view = None
-        self.wf_rec_btn = None
+        # Reusable Semantic Workflows compact panel
+        wf_p, wf_v = self.panel('⚙  Reusable Workflows', 'Record & replay routines with per-step approval.')
+        self.workflow_view = self.textbox('No saved workflows yet. Start recording or refresh.')
+        self.workflow_view.setMinimumHeight(60)
+        wf_v.addWidget(self.workflow_view, 1)
+        wf_btns1 = QHBoxLayout(); wf_btns1.setSpacing(6)
+        self.wf_rec_btn = self.button('●  Record', self._ui_toggle_workflow_recording, 'primary')
+        self.wf_rec_btn.setStyleSheet('text-align:center;padding:7px 10px;')
+        wf_btns1.addWidget(self.wf_rec_btn, 1)
+        for lbl, fn in (('▶  Replay', self._ui_replay_workflow), ('■  Cancel', self._ui_cancel_workflow_replay)):
+            b = self.button(lbl, fn)
+            b.setStyleSheet('text-align:center;padding:7px 10px;')
+            wf_btns1.addWidget(b, 1)
+        wf_v.addLayout(wf_btns1)
+        wf_btns2 = QHBoxLayout(); wf_btns2.setSpacing(6)
+        for lbl, fn in (
+            ('✏  Edit', self._ui_edit_workflow),
+            ('📦  Templates', self._ui_open_workflow_templates),
+            ('🪲  Dry-Run', self._ui_debug_workflow),
+        ):
+            b = self.button(lbl, fn)
+            b.setStyleSheet('text-align:center;padding:7px 10px;')
+            wf_btns2.addWidget(b, 1)
+        for tip, lbl, fn in (('Delete selected workflow', '🗑', self._ui_delete_workflow), ('Refresh workflows', '↻', self._ui_refresh_workflows)):
+            b = self.button(lbl, fn)
+            b.setToolTip(tip)
+            b.setFixedWidth(36)
+            b.setStyleSheet('text-align:center;padding:7px 0;')
+            wf_btns2.addWidget(b)
+        wf_v.addLayout(wf_btns2)
+        bottom_row.addWidget(wf_p, 1)
 
         v.addLayout(bottom_row, 1)
+        QTimer.singleShot(250, self._ui_refresh_workflows)
         return w
 
     def _settings(self):

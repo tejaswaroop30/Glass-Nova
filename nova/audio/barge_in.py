@@ -9,6 +9,7 @@ from typing import Dict, Any
 
 
 # Re-export the shared microphone stream state
+from . import sensitivity as _sensitivity
 from .sensitivity import MicStreamState
 
 
@@ -17,9 +18,8 @@ def check_near_field_barge_in(mic_rms: float) -> bool:
 
     Returns True if barge-in is triggered (user spoke over Nova's playback).
     """
-    global MIC_NOISE_GATE_RMS
     play_rms = float(MicStreamState.get("playback_rms", 0.0) or 0.0)
-    barge_thresh = max(380.0, MIC_NOISE_GATE_RMS * 2.8, play_rms * 0.42 + 180.0)
+    barge_thresh = max(380.0, float(_sensitivity.MIC_NOISE_GATE_RMS) * 2.8, play_rms * 0.42 + 180.0)
     if mic_rms >= barge_thresh:
         hits = int(MicStreamState.get("barge_in_hits", 0) or 0) + 1
         MicStreamState["barge_in_hits"] = hits
