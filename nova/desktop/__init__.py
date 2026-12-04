@@ -1,0 +1,1 @@
+"""nova.desktop - Desktop automation components for Glass Nova."""

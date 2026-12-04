@@ -1,0 +1,46 @@
+"""nova.audio - Audio pipeline components for Glass Nova.
+
+Provides:
+- AudioPlayer: Non-blocking speaker output stream
+- Microphone stream handling with noise gate, barge-in, echo suppression
+- Vosk wake-word recognition
+- Windows SAPI TTS for offline speech
+- Media ducking (background audio attenuation)
+- Microphone sensitivity control with AUTO NEAREST
+"""
+from .pipeline import AudioPlayer, create_mic_stream
+from .sensitivity import (
+    set_mic_sensitivity,
+    mic_sensitivity_control,
+    get_mic_sensitivity,
+    MIC_NOISE_GATE_RMS,
+)
+from .barge_in import (
+    check_near_field_barge_in,
+    is_mic_muted_for_echo,
+    is_self_echo_transcription,
+    MicStreamState,
+)
+from .vosk_wake import get_vosk_model, create_vosk_recognizer
+from .sapi_tts import speak_offline_tts, stop_offline_tts, create_sapi_voice
+from .media_ducking import MediaDucker, ducker
+
+__all__ = [
+    "AudioPlayer",
+    "create_mic_stream",
+    "set_mic_sensitivity",
+    "mic_sensitivity_control",
+    "get_mic_sensitivity",
+    "MIC_NOISE_GATE_RMS",
+    "check_near_field_barge_in",
+    "is_mic_muted_for_echo",
+    "is_self_echo_transcription",
+    "MicStreamState",
+    "get_vosk_model",
+    "create_vosk_recognizer",
+    "speak_offline_tts",
+    "stop_offline_tts",
+    "create_sapi_voice",
+    "MediaDucker",
+    "ducker",
+]

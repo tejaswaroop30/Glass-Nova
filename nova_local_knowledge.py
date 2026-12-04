@@ -451,7 +451,40 @@ class _SafeMathTransformer(ast.NodeTransformer):
         return node
 
 
-_BLOCKED_AST_NODES = (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal)
+# Dangerous non-dunder attributes that provide access to interpreter internals.
+# These enable sandbox escapes via generator/frame/coroutine introspection.
+_DANGEROUS_ATTRS = frozenset({
+    # Generator / coroutine / asyncgen frame access
+    "gi_frame", "gi_running", "gi_code", "gi_yieldfrom",
+    "cr_frame", "cr_running", "cr_code", "cr_origin",
+    "ag_frame", "ag_running", "ag_code",
+    # Frame object internals
+    "f_back", "f_code", "f_locals", "f_globals", "f_builtins", "f_lasti", "f_lineno",
+    "f_trace", "f_trace_lines", "f_trace_opcodes",
+    # Traceback
+    "tb_frame", "tb_next",
+    # Code object internals
+    "co_consts", "co_names", "co_varnames", "co_filename", "co_freevars", "co_cellvars",
+    # Function internals (legacy names)
+    "func_code", "func_globals", "func_closure", "func_defaults", "func_dict",
+    # Type internals
+    "__class__", "__bases__", "__subclasses__", "__mro__", "__globals__", "__closure__",
+    "__code__", "__func__", "__self__", "__module__", "__dict__", "__weakref__",
+})
+
+# AST node types that are categorically blocked (enable dangerous runtime behavior)
+_BLOCKED_AST_NODES = (
+    ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal,
+    # Generator expressions create generator objects with gi_frame attribute
+    ast.GeneratorExp,
+    # Yield/await enable generator/coroutine creation
+    ast.Yield, ast.YieldFrom, ast.Await,
+    # With/async with can access __enter__/__exit__ on arbitrary objects
+    ast.With, ast.AsyncWith,
+    # Match (pattern matching) can access __match_args__ etc.
+    ast.Match,
+)
+
 _SAFE_BUILTINS = {
     "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict,
     "enumerate": enumerate, "float": float, "int": int, "len": len,
@@ -471,9 +504,11 @@ def _validate_safe_python_ast(code: str) -> Optional[str]:
         return f"Syntax error: {exc}"
     for node in ast.walk(tree):
         if isinstance(node, _BLOCKED_AST_NODES):
-            return "Imports and global/nonlocal statements are not allowed in the safe Python sandbox."
-        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            return f"Access to dunder attribute '{node.attr}' is blocked in the safe Python sandbox."
+            node_type = type(node).__name__
+            return f"'{node_type}' is not allowed in the safe Python sandbox."
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("__") or node.attr in _DANGEROUS_ATTRS:
+                return f"Access to restricted attribute '{node.attr}' is blocked in the safe Python sandbox."
         if isinstance(node, ast.Name) and (node.id.startswith("__") or node.id.startswith("_safe_")):
             return f"Access to restricted identifier '{node.id}' is blocked in the safe Python sandbox."
         if isinstance(node, ast.ExceptHandler):
@@ -526,6 +561,9 @@ def _sandbox_process_worker(src: str, timeout_seconds: float, out_queue) -> None
     import queue as _queue  # noqa: F401
     import sys as _sys
     import tracemalloc as _tracemalloc
+
+    # Hard recursion limit to prevent stack exhaustion attacks
+    _sys.setrecursionlimit(50)
 
     out_buf = io.StringIO()
     deadline = time.monotonic() + timeout_seconds

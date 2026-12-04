@@ -51,7 +51,9 @@ from desktop_agent import (
 )
 from hand_gesture import gesture_manager
 from media_ducking import ducker
-from nova_action_router import NovaActionRouter, ApprovedActionBroker, validate_proposed_action, ACTION_SCHEMAS, match_offline_command, OFFLINE_VOICE_PHRASES
+from nova_action_router import NovaActionRouter, ApprovedActionBroker, match_offline_command, OFFLINE_VOICE_PHRASES
+from nova.tools.validation import validate_proposed_action, ACTION_SCHEMAS
+from nova.tools.schemas import SYSTEM, TOOL_DEFS, schema
 from nova_walkthrough import Walkthrough, WalkthroughStep, walkthrough_from_plan
 from nova_workflows import (
     Workflow,
@@ -194,8 +196,6 @@ from nova_audio import (
     set_audio_emit_callback,
     set_mic_sensitivity,
 )
-from nova_tool_defs import SYSTEM, TOOL_DEFS, schema
-
 set_audio_emit_callback(emit)
 
 _vosk_model = None

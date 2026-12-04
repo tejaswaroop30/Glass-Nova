@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional, Tuple
 import pyautogui
 
 from permissions import permissions
-from screen_agent import ensure_dpi_awareness, get_screen_metrics
+from nova.desktop.click.coordinate import ensure_dpi_awareness, get_screen_metrics
 
 
 def _da():

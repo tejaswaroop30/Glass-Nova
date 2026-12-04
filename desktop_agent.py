@@ -18,13 +18,15 @@ from screen_agent import (
     capture_screen_jpeg,
     capture_screen_with_metadata,
     compute_visual_change,
-    ensure_dpi_awareness,
-    get_screen_metrics,
-    normalized_to_screen_coords,
     query_vision_json,
     get_client,
     get_vision_models,
     remember_working_vision_model,
+)
+from nova.desktop.click.coordinate import (
+    ensure_dpi_awareness,
+    get_screen_metrics,
+    normalized_to_screen_coords,
 )
 
 ensure_dpi_awareness()
