@@ -59,6 +59,18 @@ def collect_release_files(root: Path = ROOT) -> list[tuple[Path, str]]:
             rel = f.relative_to(root).as_posix()
             items.append((f, f"{TOP_FOLDER}/{rel}"))
 
+    # 4. Modular nova/ Python package (skip caches and tests)
+    nova_dir = root / "nova"
+    if nova_dir.is_dir():
+        for f in sorted(nova_dir.rglob("*.py")):
+            if not f.is_file() or f.name.startswith("test_"):
+                continue
+            parts = set(f.relative_to(nova_dir).parts)
+            if "__pycache__" in parts:
+                continue
+            rel = f.relative_to(root).as_posix()
+            items.append((f, f"{TOP_FOLDER}/{rel}"))
+
     return items
 
 
