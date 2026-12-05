@@ -207,7 +207,7 @@
             </h1>
 
             <p class="lead">
-              Glass Nova is an open-source Python &amp; PySide6 AI desktop assistant for Windows 10 and 11. Run live voice with Gemini online, or switch to 100% offline 0 ms commands, Vosk voice, Windows SAPI TTS, and local Ollama AI — guarded by fail-closed permissions.
+              Glass Nova is an open-source Python &amp; PySide6 AI desktop co-pilot for Windows 10 and 11. Press <code>Alt + Space</code> for App-Aware Spotlight, fix screen errors in one click, snap-to-solve questions, capture live lecture notes, or run 100% offline 0 ms commands, Vosk voice, and local Ollama AI — all guarded by fail-closed permissions.
             </p>
 
             <div class="hero-cta">
@@ -481,34 +481,42 @@
       <div class="container">
         <div class="scene-intro reveal">
           <div class="scene-kicker"><span class="idx">04</span> Capabilities</div>
-          <h2 data-kinetic>Six verified desktop disciplines, backed by real code.</h2>
+          <h2 data-kinetic>Eight verified desktop disciplines, backed by real code.</h2>
           <p>Select any capability to see its live visual architecture, online/offline path, required permission gates, and actual Python modules.</p>
         </div>
 
         <div class="theater-grid">
           <div class="chapter-rail reveal" role="tablist" aria-label="Verified Glass Nova Capabilities">
-            <button class="chapter-btn" type="button" role="tab" data-cap="screen" aria-selected="true">
+            <button class="chapter-btn" type="button" role="tab" data-cap="copilot" aria-selected="true">
               <span class="num">01</span>
+              <span><strong>App-Aware Spotlight, Error Doctor &amp; Snap-to-Solve</strong></span>
+            </button>
+            <button class="chapter-btn" type="button" role="tab" data-cap="workspace" aria-selected="false">
+              <span class="num">02</span>
+              <span><strong>Workspace Modes, Focus Timer &amp; Live Lecture</strong></span>
+            </button>
+            <button class="chapter-btn" type="button" role="tab" data-cap="screen" aria-selected="false">
+              <span class="num">03</span>
               <span><strong>Screen Inspection &amp; Point at Screen</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="automation" aria-selected="false">
-              <span class="num">02</span>
+              <span class="num">04</span>
               <span><strong>Verified Desktop &amp; Browser Automation</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="media" aria-selected="false">
-              <span class="num">03</span>
+              <span class="num">05</span>
               <span><strong>Document, PDF &amp; Video Analysis</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="knowledge" aria-selected="false">
-              <span class="num">04</span>
+              <span class="num">06</span>
               <span><strong>Opt-in Local Knowledge &amp; Safe Python</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="workflows" aria-selected="false">
-              <span class="num">05</span>
-              <span><strong>Guided Walkthroughs &amp; Workflows</strong></span>
+              <span class="num">07</span>
+              <span><strong>Guided Walkthroughs &amp; Modular Workflows</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="gestures" aria-selected="false">
-              <span class="num">06</span>
+              <span class="num">08</span>
               <span><strong>Hand-Gesture Mouse &amp; Clean Lifecycle</strong></span>
             </button>
           </div>
@@ -517,19 +525,19 @@
             <div class="cap-visual-stage" id="cap-visual"></div>
             <div>
               <div class="meta-pills" id="cap-pills" style="margin-bottom:18px;">
-                <span class="pill pill-cyan">Online: Gemini Vision</span>
-                <span class="pill pill-emerald">Offline: Ollama moondream</span>
-                <span class="pill pill-amber">Requires: screen_view</span>
+                <span class="pill pill-cyan">Alt + Space Spotlight</span>
+                <span class="pill pill-emerald">1-Click Error Doctor</span>
+                <span class="pill pill-violet">Snap-to-Solve Region</span>
               </div>
-              <h3 id="cap-title" style="font-size:1.5rem; margin-bottom:14px;">Screen Inspection &amp; Point at Screen</h3>
+              <h3 id="cap-title" style="font-size:1.5rem; margin-bottom:14px;">App-Aware Spotlight, Error Doctor &amp; Snap-to-Solve</h3>
               <p id="cap-desc" style="color:var(--text-muted); font-size:0.98rem; margin:0;">
-                Capture and inspect your active screen or a pointed region to explain errors, UI layouts, or content. Every capture checks the fail-closed screen_view permission first.
+                Press Alt + Space anywhere on Windows to get instant 1-click actions tailored to your active app (YouTube, VS Code, Gmail/WhatsApp/Discord, PDFs). Diagnose live screen errors with Error Doctor or drag a box around any Math, Code, or MCQ problem with Snap-to-Solve for step-by-step explanations.
               </p>
             </div>
 
             <div>
               <div style="font-size:0.74rem; text-transform:uppercase; letter-spacing:0.12em; color:var(--text-dim); margin-bottom:8px;">Verified Repository Modules</div>
-              <div class="code-ref" id="cap-ref">desktop_agent.py · nova_offline_ai.py · permissions.py</div>
+              <div class="code-ref" id="cap-ref">nova_spotlight.py · nova_copilot.py · nova_screen_pointing.py</div>
             </div>
           </div>
         </div>

@@ -153,6 +153,26 @@
 
   // 6. Interactive Capability Theater
   var capabilities = {
+    copilot: {
+      title: 'App-Aware Spotlight, Error Doctor & Snap-to-Solve',
+      desc: 'Press Alt + Space anywhere on Windows to get instant 1-click actions tailored to your active app (YouTube, VS Code, Gmail/WhatsApp/Discord, PDFs). Diagnose live screen errors with Error Doctor or drag a box around any Math, Code, or MCQ problem with Snap-to-Solve for step-by-step explanations.',
+      pills: [
+        { cls: 'pill-cyan', text: 'Alt + Space Spotlight' },
+        { cls: 'pill-emerald', text: '1-Click Error Doctor' },
+        { cls: 'pill-violet', text: 'Snap-to-Solve Region' }
+      ],
+      ref: 'nova_spotlight.py · nova_copilot.py · nova_screen_pointing.py'
+    },
+    workspace: {
+      title: 'Workspace Modes, Focus Timer & Live Lecture Co-Pilot',
+      desc: 'Launch Study, Coding, or Chill Mode in one click (or by voice) with allow-listed apps, automatic theme switching, a live Pomodoro timer, and a gentle Distraction Guard. Capture live voice/chat transcripts during lectures or meetings and auto-extract bullet summaries and action tasks.',
+      pills: [
+        { cls: 'pill-cyan', text: 'Study · Coding · Chill Modes' },
+        { cls: 'pill-amber', text: 'Pomodoro + Distraction Guard' },
+        { cls: 'pill-emerald', text: 'Live Lecture Notes & Tasks' }
+      ],
+      ref: 'nova_workspace.py · nova_copilot.py · ui.py'
+    },
     screen: {
       title: 'Screen Inspection & Point at Screen',
       desc: 'Capture and inspect your active screen or a pointed region to explain errors, UI layouts, or content. Every capture checks the fail-closed screen_view permission first.',
@@ -201,7 +221,7 @@
         { cls: 'pill-emerald', text: 'Visual Dry-Run Debugger' },
         { cls: 'pill-violet', text: 'DPAPI Encrypted Workflows' }
       ],
-      ref: 'nova_walkthrough.py · nova_workflows.py · ui_dialogs.py'
+      ref: 'nova_walkthrough.py · nova/workflows/* · ui_dialogs.py'
     },
     gestures: {
       title: 'Hand-Gesture Mouse & Clean Lifecycle',
@@ -216,6 +236,41 @@
   };
 
   var capVisuals = {
+    copilot:
+      '<div class="cap-viz cap-viz-copilot" aria-hidden="true">' +
+        '<svg viewBox="0 0 360 150" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+          '<rect x="24" y="18" width="312" height="114" rx="14" stroke="rgba(56,232,255,0.42)" stroke-width="1.3" fill="rgba(8,14,26,0.72)"/>' +
+          '<rect x="42" y="34" width="276" height="30" rx="8" fill="rgba(255,255,255,0.06)" stroke="rgba(56,232,255,0.45)" stroke-width="1"/>' +
+          '<circle cx="58" cy="49" r="5" fill="#38e8ff"/>' +
+          '<text x="72" y="52" fill="#e6f7ff" font-size="9.5" font-family="monospace">Alt+Space · Active: VS Code</text>' +
+          '<rect x="42" y="76" width="84" height="24" rx="12" fill="rgba(56,232,255,0.14)" stroke="#38e8ff" stroke-width="1"/>' +
+          '<text x="53" y="91" fill="#9beeff" font-size="8.5" font-family="monospace">Fix Error</text>' +
+          '<rect x="134" y="76" width="96" height="24" rx="12" fill="rgba(155,123,255,0.16)" stroke="#9b7bff" stroke-width="1"/>' +
+          '<text x="145" y="91" fill="#d8c8ff" font-size="8.5" font-family="monospace">Snap-to-Solve</text>' +
+          '<rect x="238" y="76" width="80" height="24" rx="12" fill="rgba(52,211,153,0.14)" stroke="#34d399" stroke-width="1"/>' +
+          '<text x="247" y="91" fill="#a7f3d0" font-size="8.5" font-family="monospace">Study Notes</text>' +
+          '<text x="44" y="118" fill="#8ea0bc" font-size="8" font-family="monospace">App-aware 1-click actions · Fail-closed screen_view</text>' +
+        '</svg>' +
+      '</div>',
+    workspace:
+      '<div class="cap-viz cap-viz-workspace" aria-hidden="true">' +
+        '<svg viewBox="0 0 360 150" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+          '<rect x="24" y="16" width="150" height="118" rx="12" stroke="rgba(56,232,255,0.35)" stroke-width="1.2" fill="rgba(8,14,26,0.68)"/>' +
+          '<text x="38" y="38" fill="#9beeff" font-size="9" font-family="monospace">STUDY MODE · 24:59</text>' +
+          '<rect x="38" y="50" width="122" height="8" rx="4" fill="rgba(255,255,255,0.08)"/>' +
+          '<rect x="38" y="50" width="86" height="8" rx="4" fill="#38e8ff"/>' +
+          '<rect x="38" y="72" width="122" height="20" rx="6" fill="rgba(251,191,36,0.12)" stroke="rgba(251,191,36,0.45)" stroke-width="1"/>' +
+          '<text x="46" y="85" fill="#fde68a" font-size="8" font-family="monospace">Distraction Guard: ON</text>' +
+          '<text x="38" y="116" fill="#8ea0bc" font-size="8" font-family="monospace">Study · Coding · Chill</text>' +
+          '<rect x="186" y="16" width="150" height="118" rx="12" stroke="rgba(52,211,153,0.4)" stroke-width="1.2" fill="rgba(8,14,26,0.68)"/>' +
+          '<circle cx="204" cy="35" r="4" fill="#34d399"/>' +
+          '<text x="215" y="38" fill="#a7f3d0" font-size="9" font-family="monospace">LIVE LECTURE NOTES</text>' +
+          '<line x1="200" y1="56" x2="316" y2="56" stroke="rgba(255,255,255,0.22)" stroke-width="2" stroke-linecap="round"/>' +
+          '<line x1="200" y1="70" x2="296" y2="70" stroke="rgba(255,255,255,0.16)" stroke-width="2" stroke-linecap="round"/>' +
+          '<line x1="200" y1="84" x2="310" y2="84" stroke="rgba(52,211,153,0.45)" stroke-width="2" stroke-linecap="round"/>' +
+          '<text x="200" y="116" fill="#8ea0bc" font-size="8" font-family="monospace">Auto summary + tasks</text>' +
+        '</svg>' +
+      '</div>',
     screen:
       '<div class="cap-viz cap-viz-screen" aria-hidden="true">' +
         '<svg viewBox="0 0 360 150" fill="none" xmlns="http://www.w3.org/2000/svg">' +
@@ -341,7 +396,7 @@
       selectCap(btn.getAttribute('data-cap'));
     });
   });
-  selectCap('screen');
+  selectCap('copilot');
 
   // 7. Interactive 3D Companion Orbit Stage (Click, Prev/Next & Touch Swipe)
   var compOrder = ['robot', 'ghost', 'pet', 'cloudy'];
