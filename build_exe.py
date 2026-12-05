@@ -89,6 +89,10 @@ COLLECT_DATA = [
     "mediapipe",
 ]
 
+COLLECT_SUBMODULES = [
+    "nova",
+]
+
 
 def collect_data_entries() -> list[str]:
     candidates = [
@@ -126,6 +130,8 @@ def build_command() -> list[str]:
         cmd.extend(["--collect-binaries", pkg])
     for pkg in COLLECT_DATA:
         cmd.extend(["--collect-data", pkg])
+    for pkg in COLLECT_SUBMODULES:
+        cmd.extend(["--collect-submodules", pkg])
     for excl in EXCLUDE_MODULES:
         cmd.extend(["--exclude-module", excl])
     cmd.append(str(ROOT / "ui.py"))
