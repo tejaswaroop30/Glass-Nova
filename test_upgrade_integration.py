@@ -172,8 +172,14 @@ def test_desktop_agent():
 
         resolved_f = tools._find_user_file("machine learning PDF")
         assert resolved_f == fake_pdf, f"Expected {fake_pdf}, got {resolved_f}"
-        # Pronoun resolution ('it' / 'the pdf')
+        # Pronoun resolution ('it' / 'the pdf') and bidirectional sync with tools._last_referenced_file
         assert tools._find_user_file("it") == fake_pdf
+        assert tools._last_referenced_file == fake_pdf
+        other_pdf = tmp_path / "NOTES_LECTURE.pdf"
+        other_pdf.write_bytes(b"%PDF-1.4 lecture")
+        tools._last_referenced_file = other_pdf
+        assert tools._find_user_file("it") == other_pdf
+        tools._last_referenced_file = fake_pdf
 
         # Verify open_file fails closed without document_access, then succeeds with explicit permission
         assert tools.open_file("machine learning PDF").get("permission_denied") is True

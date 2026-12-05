@@ -25,6 +25,39 @@ from .win32_helpers import (
 _last_opened_folder = None
 _last_referenced_file = None
 
+
+def _get_last_referenced_file():
+    """Return the most recently referenced file, honoring direct writes to `tools._last_referenced_file`."""
+    facade = sys.modules.get("tools")
+    facade_val = getattr(facade, "_last_referenced_file", None) if facade is not None else None
+    if facade_val is not None and facade_val != _last_referenced_file:
+        p = Path(facade_val)
+        if p.is_file():
+            return p
+    if _last_referenced_file is not None:
+        p = Path(_last_referenced_file)
+        if p.is_file():
+            return p
+    return None
+
+
+def _set_last_referenced_file(path) -> None:
+    """Update `_last_referenced_file` and keep legacy `tools._last_referenced_file` in sync."""
+    global _last_referenced_file
+    _last_referenced_file = path
+    facade = sys.modules.get("tools")
+    if facade is not None:
+        facade._last_referenced_file = path
+
+
+def _set_last_opened_folder(path) -> None:
+    """Update `_last_opened_folder` and keep legacy `tools._last_opened_folder` in sync."""
+    global _last_opened_folder
+    _last_opened_folder = path
+    facade = sys.modules.get("tools")
+    if facade is not None:
+        facade._last_opened_folder = path
+
 _BLOCKED_OPEN_EXTS = frozenset({
     ".exe", ".msi", ".msp", ".bat", ".cmd", ".com", ".ps1", ".psm1", ".vbs", ".vbe",
     ".js", ".jse", ".wsf", ".wsh", ".scr", ".pif", ".reg", ".hta", ".cpl", ".dll",
@@ -40,10 +73,9 @@ _SAFE_OPEN_EXTS = frozenset({
 
 
 def list_folder(path: str = "downloads"):
-    global _last_opened_folder
     res = _list_folder_base(path)
     if res.get("ok"):
-        _last_opened_folder = _resolve_path(path)
+        _set_last_opened_folder(_resolve_path(path))
     return res
 
 
@@ -185,20 +217,20 @@ def _resolve_app_executable(app_name: str, for_ext: str = ""):
 
 def _find_user_file(query: str = "", default_exts: tuple = ()):
     """Smartly resolve a spoken or partial file name (e.g. 'machine learning PDF' -> 'MACHINELEARNING.pdf')."""
-    global _last_referenced_file
     raw = str(query or "").strip().strip('"').strip("'")
 
     # 1. Pronouns / empty query refer to the most recently inspected/found file
     if raw.lower() in ("", "it", "this", "that", "the file", "this file", "that file", "the pdf", "this pdf", "pdf", "the document", "document"):
-        if _last_referenced_file and _last_referenced_file.is_file():
-            return _last_referenced_file
+        last_ref = _get_last_referenced_file()
+        if last_ref is not None:
+            return last_ref
 
     # 2. Direct path resolution via _resolve_path
     if raw:
         try:
             direct = _resolve_path(raw)
             if direct.is_file():
-                _last_referenced_file = direct
+                _set_last_referenced_file(direct)
                 return direct
         except Exception:
             pass
@@ -268,9 +300,7 @@ def _find_user_file(query: str = "", default_exts: tuple = ()):
             search_dirs.append(std_dir)
 
     if not norm_query:
-        if _last_referenced_file and _last_referenced_file.is_file():
-            return _last_referenced_file
-        return None
+        return _get_last_referenced_file()
 
     best_match = None
     best_score = 0
@@ -312,7 +342,7 @@ def _find_user_file(query: str = "", default_exts: tuple = ()):
             continue
 
     if best_match is not None and best_score >= 65:
-        _last_referenced_file = best_match
+        _set_last_referenced_file(best_match)
         return best_match
     return None
 
@@ -349,7 +379,7 @@ def open_file(path: str = "", app: str = ""):
     if not _check_perm("document_access", f"Open file '{target_file.name}'", {"path": str(target_file)}):
         return _err("Document access permission was denied.", permission_denied=True)
 
-    _last_referenced_file = target_file
+    _set_last_referenced_file(target_file)
     before_wins = _snapshot_visible_windows()
     title_hints = (target_file.name.lower(), target_file.stem.lower(), raw_app.lower())
 
@@ -547,7 +577,7 @@ def open_folder(path: str):
         is_mock = hasattr(os.startfile, "_mock_name")
         os.startfile(p)
         if resolved.is_dir():
-            _last_opened_folder = resolved
+            _set_last_opened_folder(resolved)
         if is_mock:
             return _ok(f"Opened folder {p}.", verified=True, path=p)
         win_ok, _p_ok, m_title = _wait_for_app_or_file_window(
