@@ -26,6 +26,7 @@ if /i "%NOVA_FORCE_NO_PYTHON%"=="1" goto :no_python
 call :find_python
 if not defined PY_CMD goto :no_python
 
+:create_venv
 echo [Glass Nova] First-time setup: creating isolated environment ^(.venv^)...
 call %PY_CMD% -m venv "%VENV_DIR%"
 if errorlevel 1 (
@@ -42,6 +43,36 @@ goto :maybe_install
 
 :no_python
 echo [Glass Nova] A supported Python ^(3.10-3.14; 3.11 or 3.12 recommended^) was not found on this PC.
+if /i "%NOVA_FORCE_NO_PYTHON%"=="1" goto :manual_python
+where winget >nul 2>&1
+if errorlevel 1 goto :manual_python
+
+echo.
+set "INSTALL_PY="
+set /p "INSTALL_PY=Install official Python 3.12 automatically via Windows winget now? [Y/N]: "
+if /i not "%INSTALL_PY%"=="Y" goto :manual_python
+
+echo.
+echo [Glass Nova] Installing Python 3.12 via winget...
+winget install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements
+if errorlevel 1 (
+    echo.
+    echo [Glass Nova] Automatic winget install did not complete. Falling back to manual instructions...
+    goto :manual_python
+)
+
+echo.
+echo [Glass Nova] Python 3.12 installed! Continuing Glass Nova setup...
+set "PY_CMD="
+call :find_python
+if not defined PY_CMD if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" set "PY_CMD="%LOCALAPPDATA%\Programs\Python\Python312\python.exe""
+if defined PY_CMD goto :create_venv
+
+echo [Glass Nova] Python 3.12 was installed. Please close this window and double-click Start_Glass_Nova.bat again so Windows refreshes PATH.
+pause
+exit /b 0
+
+:manual_python
 echo.
 echo To run Glass Nova:
 echo   1. Download Python 3.12 from:

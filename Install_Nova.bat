@@ -46,7 +46,40 @@ if defined ANY_PY_VER (
 
 echo.
 echo [ERROR] Python was not found on this PC.
-echo Glass Nova requires Python ^(3.11 or 3.12 recommended^) to run.
+echo Glass Nova requires Python 3.10 to 3.14 ^(Python 3.11 or 3.12 recommended^) to run.
+where winget >nul 2>&1
+if errorlevel 1 goto :manual_python_install
+
+echo.
+set "INSTALL_PY="
+set /p "INSTALL_PY=Install official Python 3.12 automatically via Windows winget now? [Y/N]: "
+if /i not "%INSTALL_PY%"=="Y" goto :manual_python_install
+
+echo.
+echo Installing Python 3.12 via winget...
+winget install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Automatic winget install did not complete. Falling back to manual instructions...
+    goto :manual_python_install
+)
+
+echo.
+echo Python 3.12 installed! Detecting Python...
+set "PY_CMD="
+set "PY_VER="
+call :find_compatible_python
+if not defined PY_CMD if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" (
+    set "PY_CMD="%LOCALAPPDATA%\Programs\Python\Python312\python.exe""
+    set "PY_VER=3.12"
+)
+if defined PY_CMD goto :python_ok
+
+echo Python 3.12 was installed. Please close this window and double-click Install_Nova.bat again so Windows refreshes PATH.
+pause
+exit /b 0
+
+:manual_python_install
 echo.
 echo How to install Python:
 echo   1. Download Python 3.12 from the official Python website:
