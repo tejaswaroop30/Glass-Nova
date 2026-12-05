@@ -77,6 +77,7 @@ class AudioPlayer:
         self.pending_ends = 0
         self.need_restart = False
         self.closed = False
+        self._in_turn = False
 
     def _open(self) -> bool:
         if self.stream is not None:
@@ -103,9 +104,10 @@ class AudioPlayer:
         with self.lock:
             if not self._open():
                 return False
-            # Only reset barge-in counters at the start of a new speaking turn,
+            # Reset barge-in counters once at the start of a new speaking turn,
             # NOT on every subsequent streamed audio chunk (which would wipe out in-progress barge-in hits).
-            if not MicStreamState.get("speaking") and not MicStreamState.get("barge_in_triggered"):
+            if not self._in_turn:
+                self._in_turn = True
                 MicStreamState["barge_in_triggered"] = False
                 MicStreamState["barge_in_hits"] = 0
                 MicStreamState["speaking"] = True
@@ -116,6 +118,7 @@ class AudioPlayer:
 
     def end_turn(self) -> bool:
         with self.lock:
+            self._in_turn = False
             if self.stream is None:
                 MicStreamState["speaking"] = False
                 MicStreamState["playback_rms"] = 0.0
@@ -128,6 +131,7 @@ class AudioPlayer:
     def interrupt(self):
         """Discard queued and buffered audio immediately (barge-in or mute)."""
         with self.lock:
+            self._in_turn = False
             self.epoch += 1
             self.pending_ends = 0
             MicStreamState["speaking"] = False

@@ -592,6 +592,11 @@ class HandGestureTrackingFixTests(unittest.TestCase):
             player.write(b"\x00\x00" * 16)
             self.assertTrue(check_near_field_barge_in(950.0))   # hit 3 triggers barge-in!
             self.assertTrue(MicStreamState["barge_in_triggered"])
+            # After turn ends, next speaking turn must cleanly reset barge_in_triggered so echo mute works again
+            player.end_turn()
+            player.write(b"\x00\x00" * 16)
+            self.assertFalse(MicStreamState["barge_in_triggered"])
+            self.assertTrue(MicStreamState["speaking"])
 
         # 2. Echo filter must NOT drop short single-word user replies ('no' vs 'Notepad', 'stop' vs 'stop the timer')
         now = time.monotonic()

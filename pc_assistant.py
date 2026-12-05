@@ -1510,15 +1510,13 @@ class LiveManager:
                 emit("log", text=f"[tool] could not return results to Gemini: {type(e).__name__}: {e}")
 
     def stop_offline_tts(self):
-        """Immediately interrupt active local SAPI speech output and invalidate any queued TTS worker."""
+        """Immediately interrupt active local SAPI speech output and invalidate any queued TTS worker.
+
+        Signals cancellation via `_tts_epoch` so the owning STA COM worker thread purges SAPI safely
+        within ~30 ms without making cross-thread STA COM calls.
+        """
         with self._tts_lock:
             self._tts_epoch += 1
-            voice = getattr(self, "_sapi_voice", None)
-        if voice is not None:
-            try:
-                voice.Speak("", 1 | 2)  # Best-effort immediate purge; worker thread also cancels on epoch change
-            except Exception:
-                pass
         _mic_stream_state["speaking"] = False
         _mic_stream_state["mute_until"] = 0.0
         self.voice_state.set_speaking(False)
@@ -1610,7 +1608,7 @@ class LiveManager:
                             pass
                         break
                     try:
-                        if voice.WaitUntilDone(100):
+                        if voice.WaitUntilDone(30):
                             break
                     except Exception:
                         break
