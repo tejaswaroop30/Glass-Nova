@@ -61,6 +61,12 @@ class WakeWordListener:
             vosk.SetLogLevel(-1)
             with _SHARED_VOSK_LOCK:
                 if _SHARED_VOSK_MODEL is None:
+                    try:
+                        from nova.audio.vosk_wake import get_vosk_model
+                        _SHARED_VOSK_MODEL = get_vosk_model()
+                    except Exception:
+                        _SHARED_VOSK_MODEL = None
+                if _SHARED_VOSK_MODEL is None:
                     _SHARED_VOSK_MODEL = vosk.Model(model_name="vosk-model-small-en-us-0.15")
                 self._model = _SHARED_VOSK_MODEL
             combined_phrases = list(dict.fromkeys(list(OFFLINE_VOICE_PHRASES) + list(VOICE_CONTROL_PHRASES)))

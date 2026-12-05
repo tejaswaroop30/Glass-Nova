@@ -128,7 +128,7 @@ def speak_offline_tts(text: str, voice_output: bool = True, closing: bool = Fals
                         pass
                     break
                 try:
-                    if voice.WaitUntilDone(100):
+                    if voice.WaitUntilDone(30):
                         break
                 except Exception:
                     break
@@ -150,22 +150,19 @@ def speak_offline_tts(text: str, voice_output: bool = True, closing: bool = Fals
                 except Exception:
                     pass
 
-    import time
     threading.Thread(target=_tts_worker, args=(clean, my_epoch), name="nova-offline-tts", daemon=True).start()
     return True
 
 
 def stop_offline_tts() -> None:
-    """Immediately interrupt active local SAPI speech output and invalidate any queued TTS worker."""
-    global _tts_epoch, _sapi_voice
+    """Immediately interrupt active local SAPI speech output and invalidate any queued TTS worker.
+
+    Signals cancellation via `_tts_epoch` so the owning STA COM worker thread purges SAPI safely
+    within ~30 ms without making cross-thread STA COM calls.
+    """
+    global _tts_epoch
     with _tts_lock:
         _tts_epoch += 1
-        voice = _sapi_voice
-    if voice is not None:
-        try:
-            voice.Speak("", 1 | 2)  # Best-effort immediate purge
-        except Exception:
-            pass
     MicStreamState["speaking"] = False
     MicStreamState["mute_until"] = 0.0
 

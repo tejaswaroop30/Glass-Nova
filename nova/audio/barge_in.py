@@ -47,25 +47,30 @@ def is_mic_muted_for_echo() -> bool:
 def is_self_echo_transcription(user_text: str, recent_model_text: str, last_model_ts: float) -> bool:
     """Return True if user_text is an acoustic echo of Nova's own recent spoken output.
 
-    Uses word-overlap heuristics to detect when the ASR has captured Nova's playback
-    rather than actual user speech.
+    Uses whole-word sequence and overlap heuristics to detect when the ASR has captured
+    Nova's playback without falsely dropping short single-word user replies ('no', 'stop', 'open').
     """
     if not user_text or not recent_model_text:
         return False
-    if (time.monotonic() - float(last_model_ts or 0.0)) > 12.0 and not is_mic_muted_for_echo():
+    if (time.monotonic() - float(last_model_ts or 0.0)) > 4.0 and not is_mic_muted_for_echo():
         return False
     u_words = re.findall(r"[a-z0-9]+", user_text.lower())
     m_words = re.findall(r"[a-z0-9]+", recent_model_text.lower())
     if not u_words or not m_words:
         return False
-    u_joined = " ".join(u_words)
-    m_joined = " ".join(m_words)
-    if len(u_words) <= 8 and u_joined in m_joined:
+    # Never drop a single-word user reply ('no', 'stop', 'open', 'yes') unless it is an exact full-utterance echo
+    if len(u_words) == 1:
+        return u_words == m_words and is_mic_muted_for_echo()
+    # Check whole-word contiguous subsequence (avoids substring bugs like 'no' matching 'notepad')
+    n_u = len(u_words)
+    if n_u <= 8 and n_u <= len(m_words):
+        for i in range(len(m_words) - n_u + 1):
+            if m_words[i : i + n_u] == u_words:
+                return True
+    m_set = set(m_words)
+    matched = sum(1 for w in u_words if w in m_set)
+    if matched / n_u >= 0.75 and n_u <= 7:
         return True
-    if len(u_words) >= 2:
-        matched = sum(1 for w in u_words if w in m_words)
-        if matched / len(u_words) >= 0.75 and len(u_words) <= 7:
-            return True
     return False
 
 

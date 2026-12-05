@@ -103,10 +103,14 @@ class AudioPlayer:
         with self.lock:
             if not self._open():
                 return False
-            MicStreamState["barge_in_triggered"] = False
-            MicStreamState["barge_in_hits"] = 0
-            MicStreamState["speaking"] = True
-            MicStreamState["mute_until"] = time.monotonic() + 0.65
+            # Only reset barge-in counters at the start of a new speaking turn,
+            # NOT on every subsequent streamed audio chunk (which would wipe out in-progress barge-in hits).
+            if not MicStreamState.get("speaking") and not MicStreamState.get("barge_in_triggered"):
+                MicStreamState["barge_in_triggered"] = False
+                MicStreamState["barge_in_hits"] = 0
+                MicStreamState["speaking"] = True
+            if not MicStreamState.get("barge_in_triggered"):
+                MicStreamState["mute_until"] = time.monotonic() + 0.65
             self.q.put(("a", self.epoch, data))
         return True
 

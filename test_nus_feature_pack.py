@@ -568,6 +568,52 @@ class HandGestureTrackingFixTests(unittest.TestCase):
             self.assertEqual(gm.status, "NO HAND")
             mock_up.assert_called_once()
 
+    def test_audio_barge_in_persistence_echo_filter_and_sapi_stop(self):
+        import time
+        from unittest.mock import MagicMock, patch
+        from nova.audio.barge_in import check_near_field_barge_in, is_self_echo_transcription
+        from nova.audio.pipeline import AudioPlayer
+        from nova.audio.sensitivity import MicStreamState
+        import nova.audio.sapi_tts as sapi_tts
+
+        # 1. AudioPlayer.write() must NOT wipe in-progress barge_in_hits on subsequent chunks
+        player = AudioPlayer(on_idle=lambda: None)
+        with patch.object(player, "_open", return_value=True):
+            MicStreamState["speaking"] = False
+            MicStreamState["barge_in_triggered"] = False
+            MicStreamState["barge_in_hits"] = 0
+            MicStreamState["playback_rms"] = 200.0
+            player.write(b"\x00\x00" * 16)
+            self.assertTrue(MicStreamState["speaking"])
+            self.assertFalse(check_near_field_barge_in(950.0))  # hit 1
+            player.write(b"\x00\x00" * 16)  # next streamed chunk must preserve hits!
+            self.assertEqual(MicStreamState["barge_in_hits"], 1)
+            self.assertFalse(check_near_field_barge_in(950.0))  # hit 2
+            player.write(b"\x00\x00" * 16)
+            self.assertTrue(check_near_field_barge_in(950.0))   # hit 3 triggers barge-in!
+            self.assertTrue(MicStreamState["barge_in_triggered"])
+
+        # 2. Echo filter must NOT drop short single-word user replies ('no' vs 'Notepad', 'stop' vs 'stop the timer')
+        now = time.monotonic()
+        MicStreamState["speaking"] = False
+        MicStreamState["mute_until"] = 0.0
+        self.assertFalse(is_self_echo_transcription("no", "Opening Notepad now.", now))
+        self.assertFalse(is_self_echo_transcription("stop", "Should I stop the timer?", now))
+        self.assertFalse(is_self_echo_transcription("open", "Would you like me to open Notepad?", now))
+        # Multi-word speaker echo is still caught
+        self.assertTrue(is_self_echo_transcription("opening notepad now", "Sure, opening Notepad now for you.", now))
+        # Stale >4s post-speech is not dropped as echo
+        self.assertFalse(is_self_echo_transcription("opening notepad now", "Sure, opening Notepad now.", now - 5.0))
+
+        # 3. stop_offline_tts() increments epoch without cross-thread COM Speak calls
+        fake_voice = MagicMock()
+        sapi_tts._sapi_voice = fake_voice
+        ep_before = sapi_tts._tts_epoch
+        sapi_tts.stop_offline_tts()
+        self.assertEqual(sapi_tts._tts_epoch, ep_before + 1)
+        fake_voice.Speak.assert_not_called()
+        sapi_tts._sapi_voice = None
+
 
 if __name__ == "__main__":
     unittest.main()
