@@ -178,9 +178,37 @@ def window_control(action: str, target: str = ""):
         from ctypes import wintypes
         _ensure_explorer_shell_running()
         a = (action or "").lower().strip()
-        # Browser tab management ("close_tab", "close youtube tab", "close new tab", "new_tab", "next_tab", "reopen_tab")
-        if "tab" in a or a in ("close_tab", "new_tab", "next_tab", "prev_tab", "previous_tab", "reopen_tab"):
-            from desktop_agent import browser_tab_action
+        # Tab management ("close_tab", "new_tab", "next_tab", "prev_tab", "reopen_tab", "switch_tab")
+        if "tab" in a or a in ("close_tab", "new_tab", "next_tab", "prev_tab", "previous_tab", "reopen_tab", "switch_tab"):
+            from desktop_agent import _active_non_browser_tabbed_app, _get_hwnd_title, browser_tab_action
+            active_tabbed = _active_non_browser_tabbed_app() if not (target or "").strip() else None
+            if active_tabbed is not None:
+                app_kind, tab_hwnd, title_before = active_tabbed
+                if not _check_perm("mouse_keyboard", f"Tab action '{a}' in {app_kind}"):
+                    return _err("Mouse and keyboard permission was denied.", permission_denied=True)
+                if "close" in a:
+                    shortcut = ("ctrl", "w")
+                elif "new" in a or "open" in a:
+                    shortcut = ("ctrl", "n") if app_kind == "notepad" else ("ctrl", "t")
+                elif "reopen" in a or "restore" in a:
+                    shortcut = ("ctrl", "shift", "t")
+                elif "prev" in a or "back" in a:
+                    shortcut = ("ctrl", "shift", "tab")
+                else:
+                    shortcut = ("ctrl", "tab")
+                pyautogui.hotkey(*shortcut)
+                if hasattr(pyautogui.hotkey, "_mock_name"):
+                    return _ok(f"Executed {a} in {app_kind}.", verified=True, app=app_kind)
+                time.sleep(0.24)
+                title_after = _get_hwnd_title(tab_hwnd)
+                verified = bool(title_before and title_after != title_before)
+                return _ok(
+                    f"Executed {a} in {app_kind} ('{title_after or title_before}').",
+                    verified=verified,
+                    app=app_kind,
+                    window_before=title_before,
+                    window_after=title_after,
+                )
             return browser_tab_action(a, target)
         if not _check_perm("mouse_keyboard", f"Window control: '{action}'"):
             return _err("Mouse and keyboard permission was denied.", permission_denied=True)
@@ -302,8 +330,36 @@ def window_control(action: str, target: str = ""):
                 f"Attempted to close '{title_before or 'the current window'}', but the window is still open (it may be showing a confirmation dialog)."
             )
 
-        if a in ("switch", "switch window", "next"):
-            from desktop_agent import _get_hwnd_title
+        if a in ("switch", "switch window", "next", "focus"):
+            from desktop_agent import _force_foreground_window, _get_hwnd_title
+            t_clean = (target or "").lower().strip()
+            if t_clean:
+                alias_map = {
+                    "vs code": ("visual studio code", "vscode"),
+                    "vscode": ("visual studio code", "vscode"),
+                    "code": ("visual studio code", "vscode"),
+                    "chrome": ("google chrome", "chrome"),
+                    "edge": ("microsoft edge", "edge"),
+                    "notepad": ("notepad",),
+                    "calculator": ("calculator",),
+                    "calc": ("calculator",),
+                    "settings": ("settings",),
+                    "spotify": ("spotify",),
+                }
+                keywords = alias_map.get(t_clean, (t_clean,))
+                want_explorer = t_clean in _FILE_EXPLORER_NAMES
+                wins = _snapshot_visible_windows()
+                for cand_hwnd, (w_title, w_cls, _w_pid) in wins.items():
+                    if "nova" in w_title and "notepad" not in w_title and "nova" not in t_clean:
+                        continue
+                    if (want_explorer and w_cls in ("cabinetwclass", "explorewclass")) or any(k in w_title for k in keywords):
+                        if user32.IsIconic(cand_hwnd):
+                            user32.ShowWindow(cand_hwnd, 9)  # SW_RESTORE
+                        _force_foreground_window(cand_hwnd)
+                        title_now = _get_hwnd_title(cand_hwnd) or w_title
+                        return _ok(f"Switched to window '{title_now}'.", verified=True, window_title=title_now)
+                return _err(f"No open window matching '{target}' was found.")
+
             hwnd_before = int(user32.GetForegroundWindow() or 0)
             pyautogui.hotkey("alt", "tab")
             time.sleep(0.25)

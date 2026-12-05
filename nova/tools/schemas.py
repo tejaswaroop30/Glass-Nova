@@ -87,7 +87,7 @@ def schema(props, required=None):
 
 
 TOOL_DEFS = [types.Tool(function_declarations=[
-    types.FunctionDeclaration(name="open_app", description="Open a Windows application by common name (e.g. Chrome, Notepad, WPS Office, File Explorer).", parameters=schema({"app": types.Schema(type="STRING")}, ["app"])),
+    types.FunctionDeclaration(name="open_app", description="Open or focus a Windows application by common name (e.g. Chrome, Notepad, WPS Office, File Explorer). Focuses an already-open window unless new_window=true.", parameters=schema({"app": types.Schema(type="STRING"), "new_window": types.Schema(type="BOOLEAN")}, ["app"])),
     types.FunctionDeclaration(
         name="open_file",
         description="Open any file, PDF, document, image, or media file on Windows in its default viewer or in a specific application (such as WPS Office, Chrome, Edge, VLC, Notepad). Supports partial/spoken names like 'machine learning PDF' or 'it' for the last referenced file.",
@@ -139,10 +139,11 @@ TOOL_DEFS = [types.Tool(function_declarations=[
     types.FunctionDeclaration(name="type_text", description="Type text into the focused application.", parameters=schema({"text": types.Schema(type="STRING")}, ["text"])),
     types.FunctionDeclaration(
         name="write_in_notepad",
-        description="Write or paste text (such as module names, summaries, notes, or code) directly into the Windows Notepad window on screen. Automatically focuses Notepad or opens it if not already open.",
+        description="Write or paste text (such as module names, summaries, notes, or code) directly into the Windows Notepad window on screen. Automatically focuses Notepad or opens it if not already open. Pass new_tab=true to open a clean new Notepad tab before writing.",
         parameters=schema({
             "text": types.Schema(type="STRING"),
             "open_if_closed": types.Schema(type="BOOLEAN"),
+            "new_tab": types.Schema(type="BOOLEAN"),
         }, ["text"]),
     ),
     types.FunctionDeclaration(name="press_key", description="Press one keyboard key.", parameters=schema({"key": types.Schema(type="STRING")}, ["key"])),

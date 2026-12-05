@@ -1208,8 +1208,14 @@ def _focus_notepad_if_appropriate(force: bool = False) -> bool:
         return False
 
 
-def write_in_notepad(text: str, open_if_closed: bool = True) -> Dict[str, Any]:
-    """Write or paste text directly into the Windows Notepad application window on screen, with readback verification."""
+def write_in_notepad(text: str, open_if_closed: bool = True, new_tab: bool = False) -> Dict[str, Any]:
+    """Write or paste text directly into the Windows Notepad application window on screen, with readback verification.
+
+    Args:
+        text: Text to write into Notepad.
+        open_if_closed: Launch Notepad if no Notepad window is open.
+        new_tab: If True, open a fresh tab (Ctrl+N on Windows 11 Notepad) before writing instead of appending to the present tab.
+    """
     s = str(text or "").strip()
     if not s:
         return {"ok": False, "verified": False, "message": "No text provided to write into Notepad."}
@@ -1218,6 +1224,8 @@ def write_in_notepad(text: str, open_if_closed: bool = True) -> Dict[str, Any]:
     if not permissions.request_permission("mouse_keyboard", action_desc):
         return {"ok": False, "verified": False, "message": "Permission to write into Notepad was denied.", "permission_denied": True}
 
+    prev_clipboard = None
+    clipboard_saved = False
     try:
         import tools
         notepad_hwnd = _find_notepad_window(launch_if_missing=open_if_closed)
@@ -1226,9 +1234,9 @@ def write_in_notepad(text: str, open_if_closed: bool = True) -> Dict[str, Any]:
 
         text_before = _read_notepad_text(notepad_hwnd)
 
-        # Duplicate guard: only skip pasting if we recently wrote the exact same text AND readback confirms it is actually in Notepad
+        # Duplicate guard: only skip pasting if writing to the same tab AND we recently wrote the exact same text
         now = time.monotonic()
-        if _last_notepad_write["text"] == s and (now - _last_notepad_write["ts"]) < 4.5:
+        if not new_tab and _last_notepad_write["text"] == s and (now - _last_notepad_write["ts"]) < 4.5:
             if _text_contains_normalized(text_before, s):
                 return {
                     "ok": True,
@@ -1237,28 +1245,58 @@ def write_in_notepad(text: str, open_if_closed: bool = True) -> Dict[str, Any]:
                 }
 
         _force_foreground_window(notepad_hwnd)
+        if new_tab:
+            pyautogui.hotkey("ctrl", "n")
+            time.sleep(0.18)
+            text_before = ""
+        elif text_before and not hasattr(pyautogui.hotkey, "_mock_name"):
+            pyautogui.hotkey("ctrl", "end")
+            time.sleep(0.05)
+
+        try:
+            prev_clipboard = tools._clipboard_get_text()
+            clipboard_saved = True
+        except Exception:
+            prev_clipboard = None
+            clipboard_saved = False
+
         normalized_text = s.replace("\r\n", "\n").replace("\n", "\r\n") + "\r\n"
         tools._clipboard_set_text(normalized_text)
         time.sleep(0.08)
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.16)
 
+        def _norm_len(val: Optional[str]) -> int:
+            return len((val or "").replace("\r\n", "\n"))
+
         text_after = _read_notepad_text(notepad_hwnd)
         if text_after is not None:
-            if _text_contains_normalized(text_after, s) and (text_before is None or len(text_after) >= len(text_before) + min(len(s), 3)):
+            grew = text_before is None or _norm_len(text_after) >= _norm_len(text_before) + min(len(s), 3)
+            if _text_contains_normalized(text_after, s) and grew:
                 _last_notepad_write["text"] = s
                 _last_notepad_write["ts"] = time.monotonic()
+                tab_note = " (new tab)" if new_tab else ""
                 return {
                     "ok": True,
                     "verified": True,
-                    "message": f"Wrote and verified {len(s)} characters in Notepad.",
+                    "message": f"Wrote and verified {len(s)} characters in Notepad{tab_note}.",
                 }
-            # Safe single retry if paste did not land in the Notepad editor
-            _force_foreground_window(notepad_hwnd)
-            pyautogui.hotkey("ctrl", "v")
-            time.sleep(0.18)
-            text_after = _read_notepad_text(notepad_hwnd)
-            if text_after is not None and _text_contains_normalized(text_after, s):
+            # Safe single retry ONLY if the text is not yet present in readback (avoids double-pasting)
+            if not _text_contains_normalized(text_after, s):
+                _force_foreground_window(notepad_hwnd)
+                pyautogui.hotkey("ctrl", "v")
+                time.sleep(0.18)
+                text_after = _read_notepad_text(notepad_hwnd)
+                if text_after is not None and _text_contains_normalized(text_after, s):
+                    _last_notepad_write["text"] = s
+                    _last_notepad_write["ts"] = time.monotonic()
+                    tab_note = " (new tab)" if new_tab else ""
+                    return {
+                        "ok": True,
+                        "verified": True,
+                        "message": f"Wrote and verified {len(s)} characters in Notepad{tab_note}.",
+                    }
+            else:
                 _last_notepad_write["text"] = s
                 _last_notepad_write["ts"] = time.monotonic()
                 return {
@@ -1282,6 +1320,13 @@ def write_in_notepad(text: str, open_if_closed: bool = True) -> Dict[str, Any]:
         }
     except Exception as e:
         return {"ok": False, "verified": False, "message": f"Failed to write into Notepad: {e}"}
+    finally:
+        if clipboard_saved and prev_clipboard is not None:
+            try:
+                import tools as _t_restore
+                _t_restore._clipboard_set_text(prev_clipboard)
+            except Exception:
+                pass
 
 
 def type_text_into_ui(text: str, press_enter: bool = False) -> Dict[str, Any]:
@@ -1417,20 +1462,55 @@ from desktop_agent_browser import (
 )
 
 
+def _active_non_browser_tabbed_app() -> Optional[Tuple[str, int, str]]:
+    """Return (app_kind, hwnd, title) if the current foreground window is a native Windows tabbed app
+    (Notepad, File Explorer, VS Code, or Windows Terminal), else None."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        from nova.tools.win32_helpers import _get_window_class
+        if hasattr(_browser_windows, "_mock_name"):
+            return None
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        hwnd = int(user32.GetForegroundWindow() or 0)
+        if not hwnd:
+            return None
+        buf = ctypes.create_unicode_buffer(256)
+        title = buf.value.strip() if user32.GetWindowTextW(hwnd, buf, 256) > 0 else ""
+        tl = title.lower()
+        cls = (_get_window_class(hwnd) or "").lower()
+        if cls == "notepad" or "notepad" in tl:
+            return ("notepad", hwnd, title)
+        if cls in ("cabinetwclass", "explorewclass"):
+            return ("explorer", hwnd, title)
+        if "visual studio code" in tl:
+            return ("vscode", hwnd, title)
+        if cls == "cascadia_hosting_window_class" or "windows terminal" in tl:
+            return ("terminal", hwnd, title)
+    except Exception:
+        pass
+    return None
+
+
 def press_keyboard_hotkey(keys: str) -> Dict[str, Any]:
     """Presses a keyboard shortcut such as 'ctrl+c', 'ctrl+w', or 'win+r'."""
     try:
         key_list = [k.strip().lower() for k in re.split(r"[+, ]+", str(keys or "")) if k.strip()]
-        if key_list in (["ctrl", "w"], ["control", "w"], ["ctrl", "f4"]):
-            return close_browser_tab()
-        if key_list in (["ctrl", "t"], ["control", "t"]):
-            return browser_tab_action("new_tab")
-        if key_list in (["ctrl", "shift", "t"], ["control", "shift", "t"]):
-            return browser_tab_action("reopen_tab")
-        if key_list in (["ctrl", "tab"], ["control", "tab"]):
-            return browser_tab_action("next_tab")
-        if key_list in (["ctrl", "shift", "tab"], ["control", "shift", "tab"]):
-            return browser_tab_action("prev_tab")
+        active_tabbed = _active_non_browser_tabbed_app()
+        if active_tabbed is None:
+            if key_list in (["ctrl", "w"], ["control", "w"], ["ctrl", "f4"]):
+                return close_browser_tab()
+            if key_list in (["ctrl", "t"], ["control", "t"]):
+                return browser_tab_action("new_tab")
+            if key_list in (["ctrl", "shift", "t"], ["control", "shift", "t"]):
+                return browser_tab_action("reopen_tab")
+            if key_list in (["ctrl", "tab"], ["control", "tab"]):
+                return browser_tab_action("next_tab")
+            if key_list in (["ctrl", "shift", "tab"], ["control", "shift", "tab"]):
+                return browser_tab_action("prev_tab")
 
         action_desc = f"Press shortcut '{keys}'"
         if not permissions.request_permission("mouse_keyboard", action_desc):

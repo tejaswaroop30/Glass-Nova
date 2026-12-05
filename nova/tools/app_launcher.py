@@ -427,7 +427,7 @@ def open_file(path: str = "", app: str = ""):
         return _err(f"Could not open {target_file.name}: {e}")
 
 
-def open_app(app: str):
+def open_app(app: str, new_window: bool = False):
     _ensure_explorer_shell_running()
     a = app.lower().strip()
 
@@ -499,9 +499,34 @@ def open_app(app: str):
     }.get(a, (a,))
     cls_hints = ("cabinetwclass", "explorewclass") if (a in _FILE_EXPLORER_NAMES or a in ("documents", "downloads", "desktop")) else ()
 
+    is_mock = hasattr(subprocess.Popen, "_mock_name") or hasattr(os.startfile, "_mock_name")
+    if not new_window and not is_mock and before_wins:
+        for existing_hwnd, (ex_title, ex_cls, _ex_pid) in before_wins.items():
+            if "nova" in ex_title and "notepad" not in ex_title:
+                continue
+            matched = (
+                (cls_hints and any(c in ex_cls for c in cls_hints))
+                or (win_hints and any(h in ex_title for h in win_hints))
+            )
+            if matched:
+                try:
+                    import ctypes
+                    from desktop_agent import _force_foreground_window
+                    user32 = ctypes.windll.user32
+                    if user32.IsIconic(existing_hwnd):
+                        user32.ShowWindow(existing_hwnd, 9)  # SW_RESTORE
+                    _force_foreground_window(existing_hwnd)
+                    return _ok(
+                        f"Focused existing {app} window ('{ex_title or app}').",
+                        verified=True,
+                        window_title=ex_title,
+                        focused_existing=True,
+                    )
+                except Exception:
+                    break
+
     try:
         proc = None
-        is_mock = hasattr(subprocess.Popen, "_mock_name") or hasattr(os.startfile, "_mock_name")
         if target and target.endswith(":"):
             os.startfile(target)
         elif target == "code":

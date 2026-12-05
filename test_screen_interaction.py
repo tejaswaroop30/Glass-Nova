@@ -492,6 +492,92 @@ class UnifiedClickAndVerifyTests(unittest.TestCase):
                 r_close_fail = tools.app_control("close", "notepad")
                 self.assertEqual((r_close_fail["ok"], r_close_fail["verified"]), (False, False))
 
+    def test_notepad_new_tab_clipboard_restore_active_app_tabs_and_named_switches(self):
+        import sys
+        import desktop_agent
+        import desktop_agent_browser
+        import nova_action_router
+        import nova.tools.validation as tools_val
+        import nova.tools.app_launcher as app_launcher
+        import tools
+        win_ctrl = sys.modules["nova.tools.window_control"]
+
+        # 0. ACTION_SCHEMAS parity between nova_action_router and nova.tools.validation
+        self.assertEqual(nova_action_router.ACTION_SCHEMAS, tools_val.ACTION_SCHEMAS)
+
+        # 1. write_in_notepad(new_tab=True) opens a new tab (Ctrl+N) and restores previous clipboard
+        clip_state = {"text": "KEEP_MY_CLIPBOARD"}
+        hotkeys_sent = []
+        with patch.object(desktop_agent.permissions, "request_permission", return_value=True), \
+             patch.object(desktop_agent, "_find_notepad_window", return_value=777), \
+             patch.object(desktop_agent, "_force_foreground_window"), \
+             patch.object(desktop_agent, "_read_notepad_text", side_effect=["existing notes", "Fresh note"]), \
+             patch.object(desktop_agent.pyautogui, "hotkey", side_effect=lambda *k: hotkeys_sent.append(k)), \
+             patch.object(tools, "_clipboard_get_text", side_effect=lambda: clip_state["text"]), \
+             patch.object(tools, "_clipboard_set_text", side_effect=lambda t: clip_state.__setitem__("text", t)):
+            res_np = desktop_agent.write_in_notepad("Fresh note", new_tab=True)
+            self.assertTrue(res_np["ok"])
+            self.assertTrue(res_np["verified"])
+            self.assertIn(("ctrl", "n"), hotkeys_sent)
+            self.assertIn(("ctrl", "v"), hotkeys_sent)
+            self.assertEqual(clip_state["text"], "KEEP_MY_CLIPBOARD")
+
+        # 2. open_app("notepad") focuses an already-open Notepad window instead of spawning a duplicate
+        with patch.object(app_launcher, "_ensure_explorer_shell_running"), \
+             patch.object(app_launcher, "_snapshot_visible_windows", return_value={888: ("untitled - notepad", "notepad", 1234)}), \
+             patch.object(desktop_agent, "_force_foreground_window") as mock_fg:
+            res_focus = app_launcher.open_app("notepad")
+            self.assertTrue(res_focus["ok"])
+            self.assertTrue(res_focus.get("focused_existing"))
+            mock_fg.assert_called_once_with(888)
+
+        # 3. window_control("new_tab") respects active Notepad instead of hijacking to browser
+        with patch.object(win_ctrl, "_ensure_explorer_shell_running"), \
+             patch.object(win_ctrl, "_check_perm", return_value=True), \
+             patch.object(desktop_agent, "_active_non_browser_tabbed_app", return_value=("notepad", 888, "Notes - Notepad")), \
+             patch.object(desktop_agent, "browser_tab_action") as mock_browser_tab, \
+             patch("pyautogui.hotkey") as mock_hk:
+            r_np_tab = tools.window_control("new_tab")
+            self.assertTrue(r_np_tab["ok"])
+            self.assertEqual(r_np_tab.get("app"), "notepad")
+            mock_hk.assert_called_once_with("ctrl", "n")
+            mock_browser_tab.assert_not_called()
+
+        # 4. browser_tab_action("switch_tab", target="youtube") clicks named tab via UIA
+        with patch.object(desktop_agent_browser.permissions, "request_permission", return_value=True), \
+             patch.object(desktop_agent, "_browser_windows", return_value=[111]), \
+             patch.object(desktop_agent, "_force_foreground_window"), \
+             patch.object(desktop_agent, "_get_hwnd_title", side_effect=["Google - Chrome", "Google - Chrome", "YouTube - Chrome"]), \
+             patch.object(desktop_agent, "_find_browser_tab_via_uia", return_value={"name": "YouTube", "center": (320, 24)}), \
+             patch.object(desktop_agent, "_physical_click") as mock_click:
+            r_sw_tab = desktop_agent_browser.browser_tab_action("switch_tab", target="youtube")
+            self.assertTrue(r_sw_tab["ok"])
+            self.assertTrue(r_sw_tab["verified"])
+            mock_click.assert_called_once_with(320, 24, button="left", clicks=1)
+
+        # 5. window_control("switch", target="notepad") focuses matching window directly
+        with patch.object(win_ctrl, "_ensure_explorer_shell_running"), \
+             patch.object(win_ctrl, "_check_perm", return_value=True), \
+             patch.object(win_ctrl, "_snapshot_visible_windows", return_value={888: ("notes - notepad", "notepad", 1234)}), \
+             patch.object(desktop_agent, "_force_foreground_window") as mock_fg2, \
+             patch.object(desktop_agent, "_get_hwnd_title", return_value="Notes - Notepad"):
+            r_sw_win = tools.window_control("switch", target="notepad")
+            self.assertTrue(r_sw_win["ok"])
+            self.assertTrue(r_sw_win["verified"])
+            mock_fg2.assert_called_once_with(888)
+
+        # 6. Offline voice router parses named tab & window switches without hijacking mode switches
+        act_tab = nova_action_router.match_offline_command("switch to youtube tab")
+        self.assertEqual(act_tab["action"], "window_control")
+        self.assertEqual(act_tab["arguments"], {"action": "switch_tab", "target": "youtube"})
+
+        act_win = nova_action_router.match_offline_command("switch to notepad")
+        self.assertEqual(act_win["action"], "window_control")
+        self.assertEqual(act_win["arguments"], {"action": "switch", "target": "notepad"})
+
+        act_mode = nova_action_router.match_offline_command("switch to offline mode")
+        self.assertIsNone(act_mode)
+
 
 if __name__ == "__main__":
     unittest.main()

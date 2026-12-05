@@ -14,7 +14,7 @@ import uuid
 
 # Strict allow-listed schema for planner / broker actions
 ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
-    "open_app": {"required": ["app"], "optional": [], "permission": None},
+    "open_app": {"required": ["app"], "optional": ["new_window"], "permission": None},
     "open_file": {"required": [], "optional": ["path", "app"], "permission": None},
     "open_url": {"required": ["url"], "optional": [], "permission": None},
     "search_web": {"required": ["query"], "optional": [], "permission": None},
@@ -26,7 +26,7 @@ ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
     "window_control": {"required": ["action"], "optional": ["target"], "permission": "mouse_keyboard"},
     "app_control": {"required": ["action", "app"], "optional": [], "permission": "mouse_keyboard"},
     "take_screenshot": {"required": [], "optional": [], "permission": "screen_view"},
-    "write_in_notepad": {"required": ["text"], "optional": ["open_if_closed"], "permission": "mouse_keyboard"},
+    "write_in_notepad": {"required": ["text"], "optional": ["open_if_closed", "new_tab"], "permission": "mouse_keyboard"},
     "click_ui_element": {"required": ["label"], "optional": ["button", "clicks"], "permission": "mouse_keyboard"},
     "skip_youtube_ad": {"required": [], "optional": [], "permission": "mouse_keyboard"},
     "close_browser_tab": {"required": [], "optional": ["target"], "permission": "mouse_keyboard"},
@@ -523,9 +523,14 @@ def match_offline_command(user_text: str) -> dict[str, Any] | None:
     if clean in ("reopen tab", "restore tab", "reopen closed tab"):
         return {"action": "window_control", "arguments": {"action": "reopen_tab"}, "description": "Reopen last closed browser tab"}
     if clean in ("next tab", "switch tab"):
-        return {"action": "window_control", "arguments": {"action": "next_tab"}, "description": "Switch to next browser tab"}
+        return {"action": "window_control", "arguments": {"action": "next_tab"}, "description": "Switch to next tab"}
     if clean in ("previous tab", "prev tab"):
-        return {"action": "window_control", "arguments": {"action": "prev_tab"}, "description": "Switch to previous browser tab"}
+        return {"action": "window_control", "arguments": {"action": "prev_tab"}, "description": "Switch to previous tab"}
+    m_sw_tab = re.match(r"^(?:switch|go|jump)\s+to\s+(?:the\s+)?(.+?)\s+tab$", clean)
+    if m_sw_tab:
+        tab_name = m_sw_tab.group(1).strip()
+        if tab_name:
+            return {"action": "window_control", "arguments": {"action": "switch_tab", "target": tab_name}, "description": f"Switch to '{tab_name}' tab"}
     if clean in ("scroll down", "page down"):
         return {"action": "scroll_desktop", "arguments": {"direction": "down", "amount": 5}, "description": "Scroll down"}
     if clean in ("scroll up", "page up"):
@@ -560,6 +565,11 @@ def match_offline_command(user_text: str) -> dict[str, Any] | None:
         return {"action": "window_control", "arguments": {"action": "close"}, "description": "Close active window"}
     if any(p in clean for p in ("switch window", "next window", "alt tab")):
         return {"action": "window_control", "arguments": {"action": "switch"}, "description": "Switch active window"}
+    m_sw_win = re.match(r"^switch\s+(?:window\s+)?to\s+(?:the\s+)?([a-z0-9 ._-]{2,40})(?:\s+window)?$", clean)
+    if m_sw_win:
+        win_target = m_sw_win.group(1).strip()
+        if win_target and not any(k in win_target for k in ("mode", "mic", "microphone", "cpu", "gpu", "theme", "offline", "online", "hybrid", "english", "telugu", "tamil", "hindi")):
+            return {"action": "window_control", "arguments": {"action": "switch", "target": win_target}, "description": f"Switch to '{win_target}' window"}
     if any(p in clean for p in ("show desktop", "minimize all windows")):
         return {"action": "press_keyboard_hotkey", "arguments": {"keys": "win+d"}, "description": "Show desktop"}
 

@@ -10,7 +10,7 @@ import re
 
 # Strict allow-listed schema for planner / broker actions
 ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
-    "open_app": {"required": ["app"], "optional": [], "permission": None},
+    "open_app": {"required": ["app"], "optional": ["new_window"], "permission": None},
     "open_file": {"required": [], "optional": ["path", "app"], "permission": None},
     "open_url": {"required": ["url"], "optional": [], "permission": None},
     "search_web": {"required": ["query"], "optional": [], "permission": None},
@@ -22,7 +22,7 @@ ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
     "window_control": {"required": ["action"], "optional": ["target"], "permission": "mouse_keyboard"},
     "app_control": {"required": ["action", "app"], "optional": [], "permission": "mouse_keyboard"},
     "take_screenshot": {"required": [], "optional": [], "permission": "screen_view"},
-    "write_in_notepad": {"required": ["text"], "optional": ["open_if_closed"], "permission": "mouse_keyboard"},
+    "write_in_notepad": {"required": ["text"], "optional": ["open_if_closed", "new_tab"], "permission": "mouse_keyboard"},
     "click_ui_element": {"required": ["label"], "optional": ["button", "clicks"], "permission": "mouse_keyboard"},
     "skip_youtube_ad": {"required": [], "optional": [], "permission": "mouse_keyboard"},
     "close_browser_tab": {"required": [], "optional": ["target"], "permission": "mouse_keyboard"},

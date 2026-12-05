@@ -280,7 +280,57 @@ def browser_tab_action(action: str, target: str = "") -> Dict[str, Any]:
     if not browsers:
         return {"ok": False, "verified": False, "message": "No open web browser window was found."}
 
+    # Prefer the currently foreground browser window instead of blindly picking browsers[0]
     chosen_hwnd = browsers[0]
+    try:
+        import ctypes
+        fg_hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        if fg_hwnd in browsers:
+            chosen_hwnd = fg_hwnd
+    except Exception:
+        pass
+
+    target_key = _clean_tab_target(target) if target else ""
+    if target_key and ("switch" in a or "go" in a or "focus" in a or "select" in a or "next" in a or "prev" in a):
+        find_tab = _call_da("_find_browser_tab_via_uia", _find_browser_tab_via_uia)
+        _physical_click = _call_da("_physical_click")
+        # 1. Check if a browser window already has the target tab active
+        for h in browsers:
+            t_now = _get_hwnd_title(h)
+            if target_key in t_now.lower():
+                _force_foreground_window(h)
+                return {
+                    "ok": True,
+                    "verified": True,
+                    "message": f"Switched to '{t_now}' tab.",
+                    "window_before": t_now,
+                    "window_after": t_now,
+                }
+        # 2. Search background tabs across open browser windows via UIAutomation
+        for h in browsers:
+            tab_info = find_tab(h, target_key)
+            if tab_info and tab_info.get("center"):
+                _force_foreground_window(h)
+                time.sleep(0.14)
+                title_before = _get_hwnd_title(h)
+                cx, cy = tab_info["center"]
+                _physical_click(cx, cy, button="left", clicks=1)
+                time.sleep(0.24)
+                title_after = _get_hwnd_title(h)
+                verified = bool(target_key in title_after.lower() or (title_before and title_after != title_before))
+                return {
+                    "ok": True,
+                    "verified": verified,
+                    "message": f"Switched to '{tab_info['name']}' tab." if verified else f"Clicked '{tab_info['name']}' tab, though active title did not change.",
+                    "window_before": title_before,
+                    "window_after": title_after,
+                }
+        return {
+            "ok": False,
+            "verified": False,
+            "message": f"No open '{target_key}' browser tab was found.",
+        }
+
     _force_foreground_window(chosen_hwnd)
     time.sleep(0.16)
 
