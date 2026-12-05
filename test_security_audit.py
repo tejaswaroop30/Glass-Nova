@@ -519,7 +519,8 @@ class ComprehensiveSecurityHardeningTests(unittest.TestCase):
                 "arguments": {"path": str(target), "confirm": False},
             })
             self.assertEqual(prompts, [])
-            self.assertTrue(res_ask["ok"])
+            self.assertFalse(res_ask["ok"])
+            self.assertFalse(res_ask["verified"])
             self.assertTrue(res_ask["result"].get("confirmation_required"))
             self.assertTrue(target.exists())
 

@@ -338,6 +338,20 @@ class ActionRouterAndBrokerTests(unittest.TestCase):
         self.assertTrue(r_ok["verified"])
         self.assertEqual(calls, ["Hello"])
 
+        # 5. Handler returning ok=False propagates to outer ok=False and verified=False
+        broker_fail = ApprovedActionBroker(
+            approval=lambda _a: True,
+            permission_checker=lambda _cat, _desc: True,
+            verifier=lambda _n, _a, _r: True,
+        )
+        broker_fail.register("write_in_notepad", lambda text, open_if_closed=True: {
+            "ok": False, "verified": False, "message": "Notepad failed"
+        })
+        r_fail = broker_fail.execute({"action": "write_in_notepad", "arguments": {"text": "Oops"}})
+        self.assertFalse(r_fail["ok"])
+        self.assertFalse(r_fail["verified"])
+        self.assertEqual(r_fail["result"]["message"], "Notepad failed")
+
     def test_live_action_broker_and_barge_in_and_workflow_editor(self):
         import pc_assistant
         from PySide6.QtWidgets import QApplication

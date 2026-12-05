@@ -32,7 +32,7 @@ if errorlevel 1 (
     echo.
     echo [Glass Nova] ERROR: Could not create the .venv folder.
     echo Make sure you extracted the ZIP into a normal folder ^(such as Desktop or Documents^)
-    echo and that Python 3.11 or 3.12 is installed properly.
+    echo and that Python 3.10-3.14 ^(3.11 or 3.12 recommended^) is installed properly.
     echo.
     pause
     exit /b 1
@@ -41,7 +41,7 @@ set "NEED_INSTALL=1"
 goto :maybe_install
 
 :no_python
-echo [Glass Nova] Python 3.11 or 3.12 was not found on this PC.
+echo [Glass Nova] A supported Python ^(3.10-3.14; 3.11 or 3.12 recommended^) was not found on this PC.
 echo.
 echo To run Glass Nova:
 echo   1. Download Python 3.12 from:

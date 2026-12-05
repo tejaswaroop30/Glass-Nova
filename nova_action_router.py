@@ -289,15 +289,24 @@ class ApprovedActionBroker:
                     }
         try:
             result = self.handlers[name](**args)
+            handler_ok = bool(result.get("ok")) if isinstance(result, dict) and "ok" in result else True
             if self.verifier:
-                verified = bool(self.verifier(name, args, result))
+                verified = handler_ok and bool(self.verifier(name, args, result))
             elif isinstance(result, dict) and "verified" in result:
-                verified = bool(result.get("ok")) and bool(result.get("verified"))
-            elif isinstance(result, dict) and "ok" in result:
-                verified = bool(result.get("ok"))
+                verified = handler_ok and bool(result.get("verified"))
             else:
-                verified = True
-            return {"ok": True, "verified": verified, "result": result}
+                verified = handler_ok
+            out: dict[str, Any] = {"ok": handler_ok, "verified": verified, "result": result}
+            if not handler_ok and isinstance(result, dict):
+                if result.get("error"):
+                    out["error"] = result["error"]
+                if result.get("message"):
+                    out["message"] = result["message"]
+                if result.get("permission_denied"):
+                    out["permission_denied"] = True
+                if result.get("denied"):
+                    out["denied"] = True
+            return out
         except Exception as exc:
             return {"ok": False, "verified": False, "error": str(exc)}
 

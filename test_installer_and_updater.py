@@ -1125,6 +1125,61 @@ class ReviewHardeningTests(unittest.TestCase):
             self.assertFalse(ok_git)
             self.assertIn("git", msg_git.lower())
 
+    def test_source_zip_update_rolls_back_on_partial_failure(self):
+        """If a later file replace fails mid-update, earlier changes are rolled back cleanly."""
+        import hashlib
+        import os
+        import zipfile
+        from unittest.mock import patch
+        from nova_updater import DownloadResult, apply_verified_source_zip_update
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_dir = root / "GlassNova"
+            upd_dir = root / "updates"
+            app_dir.mkdir()
+            upd_dir.mkdir()
+
+            (app_dir / "ui.py").write_text("# original ui v1.0", encoding="utf-8")
+            (app_dir / "module_b.py").write_text("# original b v1.0", encoding="utf-8")
+
+            zip_path = upd_dir / "GlassNova-Windows-Source-Launcher.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("GlassNova/ui.py", "# new ui v2.0")
+                zf.writestr("GlassNova/nova_added.py", "# brand new file")
+                zf.writestr("GlassNova/module_b.py", "# new b v2.0")
+
+            dl = DownloadResult(
+                status="verified",
+                file_path=str(zip_path),
+                sha256=hashlib.sha256(zip_path.read_bytes()).hexdigest().upper(),
+                size_bytes=zip_path.stat().st_size,
+                verified=True,
+            )
+
+            real_replace = os.replace
+
+            def flaky_replace(src, dst):
+                if Path(dst).name == "module_b.py":
+                    raise OSError("Simulated disk full on module_b.py")
+                return real_replace(src, dst)
+
+            with patch("nova_updater.os.replace", side_effect=flaky_replace):
+                ok, msg = apply_verified_source_zip_update(
+                    dl,
+                    target_dir=app_dir,
+                    allowed_dir=upd_dir,
+                    relaunch=False,
+                )
+
+            self.assertFalse(ok)
+            self.assertIn("rolled back cleanly", msg.lower())
+            self.assertEqual((app_dir / "ui.py").read_text(encoding="utf-8"), "# original ui v1.0")
+            self.assertEqual((app_dir / "module_b.py").read_text(encoding="utf-8"), "# original b v1.0")
+            self.assertFalse((app_dir / "nova_added.py").exists())
+            leftover = [p for p in app_dir.iterdir() if p.name.startswith(".nova_upd_")]
+            self.assertEqual(leftover, [])
+
 
 if __name__ == "__main__":
     unittest.main()

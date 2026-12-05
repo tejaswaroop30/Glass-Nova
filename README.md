@@ -2,7 +2,7 @@
 
 [![Glass Nova Tests](https://github.com/tejaswaroop30/Glass-Nova/actions/workflows/tests.yml/badge.svg)](https://github.com/tejaswaroop30/Glass-Nova/actions/workflows/tests.yml)
 ![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?logo=windows)
-![Python: 3.11–3.12](https://img.shields.io/badge/Python-3.11%E2%80%933.12-3776AB?logo=python&logoColor=white)
+![Python: 3.10–3.14](https://img.shields.io/badge/Python-3.10%E2%80%933.14-3776AB?logo=python&logoColor=white)
 ![UI: PySide6](https://img.shields.io/badge/UI-PySide6-41CD52)
 
 **Glass Nova** is an open-source, AI-powered Windows desktop assistant built in Python and PySide6. It combines real-time **Gemini Live** voice and chat interaction, offline `"Hey Nova"` wake-word activation, **Offline Local Mode**, verified **Windows desktop automation**, **screen and document understanding**, **webcam hand-gesture mouse control**, and **animated desktop companions** behind a fail-closed permission system.
@@ -83,7 +83,7 @@ Glass Nova runs as a two-process desktop architecture: a frameless PySide6 glass
 ## Requirements & Compatibility
 
 - **Operating System**: Windows 10 or Windows 11 (Windows-specific Win32, UIAutomation, PyCAW, and SAPI APIs are used).
-- **Python**: Python 3.11 or 3.12 (recommended).
+- **Python**: Python 3.10–3.14 (3.11 or 3.12 recommended).
 - **Hardware (Optional)**:
   - Microphone & speakers for voice chat and `"Hey Nova"` wake-word detection.
   - Webcam for hand-gesture mouse control.
@@ -233,7 +233,7 @@ No. Glass Nova is built specifically for Windows 10/11 and relies on native Win3
 ## Current Limitations
 
 - **Windows-only**: Not cross-platform for macOS or Linux.
-- **Beta Release Format**: `v2.0.0-beta` is published as a beginner-friendly Windows Source + One-Click Launcher ZIP (requires Python 3.11+ once) with a built-in SHA-256 verified 1-Click In-App Source ZIP Updater to avoid Windows 11 Smart App Control blocks on unsigned `.exe` binaries.
+- **Beta Release Format**: `v2.0.0-beta` is published as a beginner-friendly Windows Source + One-Click Launcher ZIP (requires Python 3.10–3.14 once; 3.11–3.12 recommended) with a built-in SHA-256 verified 1-Click In-App Source ZIP Updater to avoid Windows 11 Smart App Control blocks on unsigned `.exe` binaries.
 - **Offline AI Hardware**: Instant 0 ms offline commands and SAPI speech run on any Windows PC, while optional local Ollama chat/vision requires sufficient RAM/VRAM (CPU-only fallback is available in Settings).
 - **Large modules**: `pc_assistant.py` and `desktop_agent.py` still contain core orchestration loops that can be further modularized over time.
 

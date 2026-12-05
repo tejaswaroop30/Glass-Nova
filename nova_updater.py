@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -855,9 +856,18 @@ def apply_verified_source_zip_update(
 
     updated_count = 0
     skipped_unchanged = 0
+    staging_root: Optional[Path] = None
+    backed_up: list[tuple[Path, Path]] = []
+    created_files: list[Path] = []
     try:
+        staging_root = Path(tempfile.mkdtemp(prefix=".nova_upd_", dir=str(target_root)))
+        stage_dir = staging_root / "stage"
+        backup_dir = staging_root / "backup"
+        pending_writes: list[tuple[Path, Path, Path]] = []
+
+        # Phase 1: Validate and stage all changed files before modifying any live file
         with zipfile.ZipFile(zip_path, "r") as zf:
-            entries: list[tuple[zipfile.ZipInfo, Path]] = []
+            entries: list[tuple[zipfile.ZipInfo, Path, Path]] = []
             for info in zf.infolist():
                 if info.is_dir():
                     continue
@@ -871,13 +881,12 @@ def apply_verified_source_zip_update(
                 dest = (target_root / rel).resolve()
                 if not dest.is_relative_to(target_root):
                     return False, f"Blocked ZIP path escape: {info.filename}"
-                entries.append((info, dest))
+                entries.append((info, rel, dest))
 
-            if not any(dest.name == "ui.py" and dest.parent == target_root for _, dest in entries):
+            if not any(dest.name == "ui.py" and dest.parent == target_root for _, _, dest in entries):
                 return False, "Update ZIP is missing ui.py; aborting without modifying files."
 
-            for info, dest in entries:
-                dest.parent.mkdir(parents=True, exist_ok=True)
+            for info, rel, dest in entries:
                 # Skip rewriting identical files (avoids touching locked/large models like hand_landmarker.task)
                 if dest.is_file() and dest.stat().st_size == info.file_size:
                     h_zip = hashlib.sha256()
@@ -887,25 +896,54 @@ def apply_verified_source_zip_update(
                     if compute_file_sha256(dest) == h_zip.hexdigest().upper():
                         skipped_unchanged += 1
                         continue
-                tmp_dest = dest.with_name(f"{dest.name}.nova_upd.tmp")
-                try:
-                    with zf.open(info, "r") as src_f, tmp_dest.open("wb") as out_f:
-                        while True:
-                            chunk = src_f.read(65536)
-                            if not chunk:
-                                break
-                            out_f.write(chunk)
-                    os.replace(tmp_dest, dest)
-                    updated_count += 1
-                except Exception:
-                    try:
-                        if tmp_dest.exists():
-                            tmp_dest.unlink()
-                    except OSError:
-                        pass
-                    raise
+                staged_file = stage_dir / rel
+                staged_file.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src_f, staged_file.open("wb") as out_f:
+                    while True:
+                        chunk = src_f.read(65536)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                pending_writes.append((rel, staged_file, dest))
+
+        # Phase 2: Back up existing targets and atomically swap in staged files
+        for rel, staged_file, dest in pending_writes:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_file():
+                bak_file = backup_dir / rel
+                bak_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dest, bak_file)
+                backed_up.append((dest, bak_file))
+            else:
+                created_files.append(dest)
+            os.replace(staged_file, dest)
+            updated_count += 1
     except Exception as exc:
+        rollback_errors: list[str] = []
+        for dest, bak_file in reversed(backed_up):
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if bak_file.is_file():
+                    try:
+                        os.replace(bak_file, dest)
+                    except OSError:
+                        shutil.copy2(bak_file, dest)
+            except Exception as rb_exc:
+                rollback_errors.append(f"{dest.name}: {rb_exc}")
+        for new_file in reversed(created_files):
+            try:
+                if new_file.is_file():
+                    new_file.unlink()
+            except Exception as rb_exc:
+                rollback_errors.append(f"{new_file.name}: {rb_exc}")
+        if backed_up or created_files:
+            if rollback_errors:
+                return False, f"Failed to apply ZIP update ({exc}); rollback had errors: {'; '.join(rollback_errors)}"
+            return False, f"Failed to apply ZIP update (rolled back cleanly): {exc}"
         return False, f"Failed to apply ZIP update: {exc}"
+    finally:
+        if staging_root is not None:
+            shutil.rmtree(staging_root, ignore_errors=True)
 
     if relaunch:
         py_exe = _pick_relaunch_python()

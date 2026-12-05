@@ -3,7 +3,7 @@
 This guide explains how to build and publish a beginner-friendly Windows installer (`GlassNova-Setup-<version>.exe`) using **PyInstaller** + **Inno Setup 6**.
 
 ## 1. Prerequisites (Build Machine Only — End Users Need Nothing)
-1. **Python 3.11 or 3.12** (64-bit Windows) with Glass Nova dependencies installed in `.venv`:
+1. **Python 3.10–3.14** (64-bit Windows; 3.11 or 3.12 recommended) with Glass Nova dependencies installed in `.venv`:
    ```powershell
    python -m venv .venv
    .\.venv\Scripts\pip.exe install -r requirements.txt pyinstaller
