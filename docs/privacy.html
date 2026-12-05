@@ -208,7 +208,7 @@
       <h2>6. Software Update Checks &amp; Downloads</h2>
       <ul>
         <li><strong>Manual Update Check:</strong> When you click <strong>Check for Updates</strong> in Settings, Glass Nova makes a read-only HTTPS request to the official GitHub Releases API (<code>https://api.github.com/repos/tejaswaroop30/Glass-Nova/releases/latest</code>) using a generic <code>GlassNova/&lt;version&gt;</code> User-Agent. No personal data or device identifiers are sent.</li>
-        <li><strong>Verified Downloads:</strong> If you choose to download an update, Glass Nova downloads the official Windows installer from GitHub Releases into <code>%TEMP%\GlassNova\updates</code>, verifies its SHA-256 checksum, and only launches the interactive installer after your explicit confirmation. Requests to GitHub are subject to the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" target="_blank" rel="noopener noreferrer">GitHub General Privacy Statement</a>.</li>
+        <li><strong>Verified Downloads:</strong> If you choose to download an update, Glass Nova downloads the official Windows release package (Source+Launcher ZIP or installer) from GitHub Releases into <code>%TEMP%\GlassNova\updates</code>, verifies its SHA-256 checksum, stages and backs up files with automatic rollback on error, and only applies the update after your explicit confirmation. Requests to GitHub are subject to the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" target="_blank" rel="noopener noreferrer">GitHub General Privacy Statement</a>.</li>
       </ul>
     </section>
 
