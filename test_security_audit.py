@@ -654,6 +654,122 @@ class ComprehensiveSecurityHardeningTests(unittest.TestCase):
         self.assertFalse(r_start["ok"])
         self.assertTrue(r_start.get("permission_denied"))
 
+    def test_batch3_reliability_and_privacy(self):
+        from datetime import date
+        from nova.workflows.core import Workflow, WorkflowStep
+        from nova.workflows.store import WorkflowStore
+        from nova.workflows.recorder import WorkflowRecorder
+        from nova.workflows.player import WorkflowPlayer
+        from nova_chat_history import ChatHistoryStore
+        from nova_attachments import prepare_attachment
+        from nova_productivity import parse_ics_events_for_date, process_meeting_notes
+        from nova_copilot import LectureSession
+        import nova_updater
+
+        # 1. WorkflowStep.from_dict handles arguments=None safely
+        step = WorkflowStep.from_dict({"action": "open_app", "arguments": None, "summary": "Open"})
+        self.assertEqual(step.arguments, {})
+
+        # 2. WorkflowStore.save rejects path traversal workflow_id & load ignores unknown step fields
+        with tempfile.TemporaryDirectory() as td:
+            store = WorkflowStore(directory=Path(td))
+            bad_wf = Workflow(workflow_id="../evil", name="Evil", created_at="2026-12-11T00:00:00Z", steps=[])
+            with self.assertRaises(ValueError):
+                store.save(bad_wf)
+            good_wf = Workflow(workflow_id="wf_compat", name="Compat", created_at="2026-12-11T00:00:00Z", steps=[WorkflowStep.from_dict({"action": "open_app", "arguments": {"app_name": "notepad"}, "description": "Open Notepad"})])
+            saved_path = store.save(good_wf)
+            # Load roundtrip succeeds
+            loaded = store.load(saved_path)
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded.steps[0].action, "open_app")
+
+        # 3. WorkflowRecorder.stop rejects sensitive workflow names
+        rec = WorkflowRecorder()
+        rec.start()
+        rec.record("open_app", {"app_name": "notepad"}, "Open Notepad")
+        with self.assertRaises(ValueError):
+            rec.stop(name="login password=hunter2")
+        rec.cancel()
+
+        # 4. WorkflowPlayer blocks disallowed actions and sensitive payloads in defense-in-depth
+        called = []
+        player = WorkflowPlayer(
+            action_executor=lambda a, args: (called.append(a) or {"ok": True}),
+            confirm_step=lambda _i, _s: True,
+        )
+        disallowed_wf = Workflow(
+            workflow_id="wf_bad",
+            name="Bad",
+            created_at="2026-12-11T00:00:00Z",
+            steps=[WorkflowStep.from_dict({"action": "run_safe_python", "arguments": {"code": "print(1)"}})],
+        )
+        res_bad = player.play(disallowed_wf)
+        self.assertFalse(res_bad["ok"])
+        self.assertEqual(called, [])
+
+        # 5. ChatHistoryStore redacts broad secret patterns and persists via DPAPI roundtrip
+        with tempfile.TemporaryDirectory() as td:
+            hist_file = Path(td) / "chat_history.json"
+            hist = ChatHistoryStore(path=hist_file)
+            hist.update_active_entries([{"role": "you", "text": "My key is sk-1234567890abcdefghijklmnop and ghp_abcdefghijklmnopqrstuvwxyz123456"}])
+            reloaded = ChatHistoryStore(path=hist_file)
+            msgs = reloaded.get_active_entries()
+            self.assertEqual(len(msgs), 1)
+            self.assertNotIn("sk-1234567890", msgs[0]["text"])
+            self.assertNotIn("ghp_abcdef", msgs[0]["text"])
+
+        # 6. Attachments redact broader secrets and handle invalid paths cleanly
+        with tempfile.TemporaryDirectory() as td:
+            txt_p = Path(td) / "notes.txt"
+            txt_p.write_text("Token: ghp_abcdefghijklmnopqrstuvwxyz123456\n", encoding="utf-8")
+            att = prepare_attachment(txt_p)
+            self.assertTrue(att.ok)
+            self.assertNotIn("ghp_abcdef", att.extracted_text)
+        bad_att = prepare_attachment("C:\\nonexistent\x00bad.txt")
+        self.assertFalse(bad_att.ok)
+
+        # 7. ICS parser ignores nested VALARM SUMMARY and process_meeting_notes scans past 20 lines
+        ics = (
+            "BEGIN:VCALENDAR\r\n"
+            "BEGIN:VEVENT\r\n"
+            "DTSTART:20261215T090000\r\n"
+            "SUMMARY:Design Review\r\n"
+            "BEGIN:VALARM\r\n"
+            "ACTION:DISPLAY\r\n"
+            "SUMMARY:Alarm Reminder\r\n"
+            "END:VALARM\r\n"
+            "END:VEVENT\r\n"
+            "END:VCALENDAR\r\n"
+        )
+        evs = parse_ics_events_for_date(ics, target_date=date(2026, 12, 15))
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0]["title"], "Design Review")
+
+        long_notes = "\n".join([f"Discussion point {i}" for i in range(1, 26)] + ["TODO: Ship Batch 3 release"])
+        mn = process_meeting_notes(long_notes, title_hint="Sprint")
+        self.assertTrue(mn.ok)
+        self.assertTrue(any("Ship Batch 3 release" in a for a in mn.action_items))
+
+        # 8. LectureSession has thread lock and works cleanly
+        ls = LectureSession()
+        self.assertTrue(hasattr(ls, "_lock"))
+        ls.start("Physics")
+        self.assertTrue(ls.add_chunk("Energy is conserved."))
+        self.assertEqual(ls.chunk_count, 1)
+        self.assertTrue(ls.stop().ok)
+
+        # 9. _select_installer_asset skips source ZIP when frozen
+        payload = {
+            "assets": [{
+                "name": "GlassNova-v2.0.0-Windows.zip",
+                "size": 12345,
+                "browser_download_url": "https://github.com/tejaswaroop30/Glass-Nova/releases/download/v2.0.0/GlassNova-v2.0.0-Windows.zip",
+            }]
+        }
+        with patch.object(nova_updater.sys, "frozen", True, create=True):
+            name, _, _, _ = nova_updater._select_installer_asset(payload, "")
+            self.assertEqual(name, "")
+
 
 if __name__ == "__main__":
     unittest.main()

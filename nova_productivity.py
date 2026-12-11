@@ -211,11 +211,13 @@ def parse_ics_events_for_date(ics_text: str, target_date: date | None = None) ->
     want = target_date or date.today()
     events: list[dict] = []
     in_event = False
+    in_alarm = False
     cur: dict[str, str] = {}
     for line in _unfold_ics_lines(ics_text):
         up = line.strip().upper()
         if up == "BEGIN:VEVENT":
             in_event = True
+            in_alarm = False
             cur = {}
             continue
         if up == "END:VEVENT":
@@ -225,13 +227,21 @@ def parse_ics_events_for_date(ics_text: str, target_date: date | None = None) ->
                 if ev_date == want and summary:
                     events.append({"time": ev_time or "Today", "title": summary})
             in_event = False
+            in_alarm = False
             cur = {}
             continue
-        if in_event and ":" in line:
-            key_part, val_part = line.split(":", 1)
-            key = key_part.split(";", 1)[0].strip().upper()
-            if key in ("DTSTART", "SUMMARY"):
-                cur[key] = val_part.strip()
+        if in_event:
+            if up == "BEGIN:VALARM":
+                in_alarm = True
+                continue
+            if up == "END:VALARM":
+                in_alarm = False
+                continue
+            if not in_alarm and ":" in line:
+                key_part, val_part = line.split(":", 1)
+                key = key_part.split(";", 1)[0].strip().upper()
+                if key in ("DTSTART", "SUMMARY"):
+                    cur[key] = val_part.strip()
     def _event_sort_key(e: dict):
         t = str(e.get("time") or "")
         if t == "All day":
@@ -379,7 +389,7 @@ def process_meeting_notes(raw_notes: str, title_hint: str = "") -> MeetingNotesR
 
     summary: list[str] = []
     actions: list[str] = []
-    for ln in raw_lines[:20]:
+    for ln in raw_lines[:200]:
         clean = " ".join(ln.split())
         if not clean:
             continue

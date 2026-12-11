@@ -285,7 +285,7 @@ def _select_installer_asset(payload: dict[str, Any], notes: str) -> tuple[str, i
             return name, size, dl_url, digest
         if zip_fallback is None:
             zip_fallback = (name, size, dl_url, digest)
-    if zip_fallback is not None:
+    if zip_fallback is not None and not getattr(sys, "frozen", False):
         return zip_fallback
     return "", 0, "", ""
 

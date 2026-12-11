@@ -75,7 +75,7 @@ class WorkflowStep:
         """Create a WorkflowStep from a dictionary."""
         return cls(
             action=str(data.get("action", "")).strip(),
-            arguments=dict(data.get("arguments", {})),
+            arguments=dict(data.get("arguments") or {}),
             description=str(data.get("description", "")).strip(),
             created_at=_parse_timestamp(data.get("created_at", 0.0)),
         )

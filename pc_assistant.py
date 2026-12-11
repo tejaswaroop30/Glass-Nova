@@ -755,6 +755,8 @@ def walkthrough_control(action: str = "start", goal: str = "", steps: list = Non
         step = _active_walkthrough.back()
         state = _serialize_walkthrough(_active_walkthrough)
         emit("walkthrough_state", **state)
+        if step is None:
+            return {"ok": True, "verified": True, "walkthrough": state, "message": "Already at the beginning of the walkthrough."}
         idx, total = _active_walkthrough.progress
         return {"ok": True, "verified": True, "walkthrough": state, "message": f"Step {idx}/{total}: {step.title} — {step.instruction}"}
     if act == "pause":
@@ -1408,15 +1410,14 @@ class LiveManager:
             self.turn_model_text += ot.text
             self._last_model_text = self.turn_model_text[-450:]
             self._last_model_ts = time.monotonic()
-            _mic_stream_state["mute_until"] = max(
-                float(_mic_stream_state.get("mute_until", 0.0) or 0.0),
-                time.monotonic() + 0.90,
-            )
+            if self.voice_output:
+                _mic_stream_state["mute_until"] = max(
+                    float(_mic_stream_state.get("mute_until", 0.0) or 0.0),
+                    time.monotonic() + 0.90,
+                )
             emit("model", text=ot.text)
             if IS_TTY:
                 print(f"Nova: {ot.text}", flush=True)
-            if not self.voice_output:
-                self.set_state("speaking")
 
         done = bool(getattr(sc, "turn_complete", False))
         status = getattr(sc, "interaction_status", None)
@@ -1445,7 +1446,7 @@ class LiveManager:
             emit("turn_end", interrupted=False)
         sent_end = self.audio_in_turn and self.player.end_turn()
         self._reset_turn()
-        if not sent_end and self.state in ("speaking", "thinking"):
+        if not sent_end and self.state in ("speaking", "thinking", "executing"):
             self.set_state(self._rest_state())
 
     async def _run_tool_call(self, session, tool_call):
@@ -1544,8 +1545,14 @@ class LiveManager:
             try:
                 async with self.send_lock:
                     await session.send_tool_response(function_responses=results)
+                if self.state == "executing":
+                    self.set_state("thinking")
             except Exception as e:
                 emit("log", text=f"[tool] could not return results to Gemini: {type(e).__name__}: {e}")
+                if self.state == "executing":
+                    self.set_state(self._rest_state())
+        elif self.state == "executing":
+            self.set_state(self._rest_state())
 
     def stop_offline_tts(self):
         """Immediately interrupt active local SAPI speech output and invalidate any queued TTS worker.
@@ -2357,7 +2364,9 @@ class LiveManager:
                     image_b64 = str(msg.get("image_b64") or "").strip()
                     mime_type = str(msg.get("mime_type") or "image/jpeg").strip()
                     if image_b64:
-                        asyncio.create_task(self._handle_image_prompt(text, image_b64, mime_type))
+                        img_task = asyncio.create_task(self._handle_image_prompt(text, image_b64, mime_type))
+                        self.tool_tasks.add(img_task)
+                        img_task.add_done_callback(self.tool_tasks.discard)
                     elif text:
                         self.text_q.put_nowait(text)
                 elif cmd == "walkthrough_cmd":

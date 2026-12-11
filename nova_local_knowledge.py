@@ -89,14 +89,19 @@ def extract_text_from_file(path: Path, max_chars: int = 24000) -> str:
             return "\n".join(parts)[:max_chars]
         except Exception:
             pass
+        parts = []
         try:
             import fitz
             doc = fitz.open(str(path))
-            for i in range(min(len(doc), 40)):
-                t = (doc[i].get_text() or "").strip()
-                if t:
-                    parts.append(t)
-            doc.close()
+            try:
+                for i in range(min(len(doc), 40)):
+                    t = (doc[i].get_text() or "").strip()
+                    if t:
+                        parts.append(t)
+                    if sum(len(x) for x in parts) >= max_chars:
+                        break
+            finally:
+                doc.close()
             return "\n".join(parts)[:max_chars]
         except Exception:
             return ""
@@ -104,7 +109,10 @@ def extract_text_from_file(path: Path, max_chars: int = 24000) -> str:
     if ext == ".docx":
         try:
             with zipfile.ZipFile(path) as zf:
-                xml_bytes = zf.read("word/document.xml")
+                info = zf.getinfo("word/document.xml")
+                if info.file_size > 10 * 1024 * 1024:
+                    return ""
+                xml_bytes = zf.read(info)
             root = ET.fromstring(xml_bytes)
             texts = [el.text for el in root.iter() if el.tag.endswith("}t") and el.text]
             return " ".join(texts)[:max_chars]

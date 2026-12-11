@@ -31,6 +31,16 @@ BLOCKED_EXTENSIONS = frozenset({".pem", ".key", ".pfx", ".p12", ".kdbx", ".exe",
 _SECRET_REDACT_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
 
 
+def _redact_attachment_text(text: str) -> str:
+    redacted = _SECRET_REDACT_RE.sub("[REDACTED_API_KEY]", str(text or ""))
+    try:
+        from permissions import redact_sensitive_text
+        redacted = redact_sensitive_text(redacted)
+    except Exception:
+        pass
+    return redacted
+
+
 @dataclass(frozen=True)
 class PreparedAttachment:
     ok: bool
@@ -106,9 +116,12 @@ def _load_image_jpeg_b64(path: Path) -> tuple[str, str]:
 
 def prepare_attachment(file_path: str | Path) -> PreparedAttachment:
     """Validate and prepare a dropped/selected local file for Glass Nova chat."""
-    p = Path(file_path)
-    if not p.is_file():
-        return PreparedAttachment(ok=False, error="File not found.")
+    try:
+        p = Path(file_path)
+        if not p.is_file():
+            return PreparedAttachment(ok=False, error="File not found.")
+    except (OSError, ValueError):
+        return PreparedAttachment(ok=False, error="Invalid or inaccessible file path.")
 
     name = p.name
     low_name = name.lower()
@@ -121,7 +134,10 @@ def prepare_attachment(file_path: str | Path) -> PreparedAttachment:
             error=f"Blocked for safety: '{name}' looks like a secret/key or executable file.",
         )
 
-    size = p.stat().st_size
+    try:
+        size = p.stat().st_size
+    except OSError as exc:
+        return PreparedAttachment(ok=False, filename=name, error=f"Could not inspect '{name}': {exc}")
     if size <= 0:
         return PreparedAttachment(ok=False, filename=name, error=f"'{name}' is empty.")
 
@@ -151,7 +167,7 @@ def prepare_attachment(file_path: str | Path) -> PreparedAttachment:
                 filename=name,
                 error=f"Could not extract readable text from '{name}' (it may be scanned or encrypted).",
             )
-        text = _SECRET_REDACT_RE.sub("[REDACTED_API_KEY]", text)
+        text = _redact_attachment_text(text)
         if len(text) > MAX_EXTRACTED_CHARS:
             text = text[:MAX_EXTRACTED_CHARS] + "\n...[truncated]..."
         return PreparedAttachment(
@@ -170,7 +186,7 @@ def prepare_attachment(file_path: str | Path) -> PreparedAttachment:
             raw = p.read_text(encoding="utf-8", errors="replace")
         except Exception as exc:
             return PreparedAttachment(ok=False, filename=name, error=f"Could not read '{name}': {exc}")
-        text = _SECRET_REDACT_RE.sub("[REDACTED_API_KEY]", raw).strip()
+        text = _redact_attachment_text(raw).strip()
         if not text:
             return PreparedAttachment(ok=False, filename=name, error=f"'{name}' has no readable text.")
         if len(text) > MAX_EXTRACTED_CHARS:

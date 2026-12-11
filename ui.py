@@ -456,7 +456,10 @@ class Nova(QMainWindow):
         self.settings.setValue('show_companion', 'true' if show_comp else 'false')
         if hasattr(self, 'orb') and self.orb is not None:
             if show_comp:
-                self.orb.show()
+                if hasattr(self.orb, 'show_bot'):
+                    self.orb.show_bot()
+                else:
+                    self.orb.show()
             else:
                 self.orb.hide()
             self._sync_setting_switch('orb', self.orb.isVisible())

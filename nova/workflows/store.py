@@ -21,8 +21,9 @@ class WorkflowStore:
             self.directory = fallback.resolve()
 
     def save(self, workflow: Workflow) -> Path:
-        clean_id = Path(str(workflow.workflow_id or "")).name
-        if not clean_id or clean_id in (".", ".."):
+        raw_id = str(workflow.workflow_id or "").strip()
+        clean_id = Path(raw_id).name
+        if not raw_id or raw_id != clean_id or clean_id in (".", "..") or any(sep in raw_id for sep in ("/", "\\")):
             raise ValueError("Invalid workflow_id.")
         path = (self.directory / f"{clean_id}.json").resolve()
         if path.parent != self.directory:
@@ -44,7 +45,7 @@ class WorkflowStore:
             raise ValueError("Workflow must be loaded from Nova's workflows directory.")
         from nova_dpapi import load_protected_json
         data = load_protected_json(target)
-        steps = [WorkflowStep(**item) for item in data.get("steps", [])]
+        steps = [WorkflowStep.from_dict(item) for item in data.get("steps", []) if isinstance(item, dict)]
         return Workflow(
             data["workflow_id"],
             data["name"],

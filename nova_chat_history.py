@@ -33,7 +33,13 @@ def _now_iso() -> str:
 
 
 def _redact_secrets(text: str) -> str:
-    return _SECRET_REDACT_RE.sub("[REDACTED_API_KEY]", str(text or ""))
+    raw = str(text or "")
+    try:
+        from permissions import redact_sensitive_text
+        raw = redact_sensitive_text(raw)
+    except Exception:
+        pass
+    return _SECRET_REDACT_RE.sub("[REDACTED_API_KEY]", raw)
 
 
 def _make_title(messages: list[dict]) -> str:
@@ -81,7 +87,8 @@ class ChatHistoryStore:
         self.active_session_id = ""
         if self.path.is_file():
             try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                from nova_dpapi import load_protected_json
+                raw = load_protected_json(self.path)
                 if isinstance(raw, dict):
                     loaded = raw.get("sessions")
                     if isinstance(loaded, list):
@@ -117,9 +124,8 @@ class ChatHistoryStore:
                 "active_session_id": self.active_session_id,
                 "sessions": self.sessions[:MAX_SESSIONS],
             }
-            tmp = self.path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, self.path)
+            from nova_dpapi import dump_protected_json
+            dump_protected_json(self.path, payload, indent=2)
             return True
         except Exception:
             return False

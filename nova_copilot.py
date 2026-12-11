@@ -7,6 +7,7 @@ import ctypes
 from datetime import datetime
 import os
 import re
+import threading
 from typing import List, Tuple
 
 from nova_productivity import MeetingNotesResult, process_meeting_notes
@@ -156,40 +157,47 @@ class LectureSession:
     """Live Lecture & Meeting Co-Pilot session that collects spoken/typed transcript chunks and extracts notes + tasks."""
 
     def __init__(self):
+        self._lock = threading.Lock()
         self.active: bool = False
         self.title: str = "Live Lecture"
         self.started_at: str = ""
         self._chunks: List[str] = []
 
     def start(self, title: str = "Live Lecture") -> None:
-        self.active = True
-        self.title = str(title or "Live Lecture").strip() or "Live Lecture"
-        self.started_at = datetime.now().strftime("%Y-%m-%d %H:%M")
-        self._chunks = []
+        with self._lock:
+            self.active = True
+            self.title = str(title or "Live Lecture").strip() or "Live Lecture"
+            self.started_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+            self._chunks = []
 
     def add_chunk(self, text: str) -> bool:
-        if not self.active:
-            return False
         cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
         if not cleaned or len(cleaned) < 3:
             return False
-        # Avoid exact consecutive duplicates
-        if self._chunks and self._chunks[-1].lower() == cleaned.lower():
-            return False
-        self._chunks.append(cleaned)
-        return True
+        with self._lock:
+            if not self.active:
+                return False
+            # Avoid exact consecutive duplicates
+            if self._chunks and self._chunks[-1].lower() == cleaned.lower():
+                return False
+            self._chunks.append(cleaned)
+            return True
 
     @property
     def chunk_count(self) -> int:
-        return len(self._chunks)
+        with self._lock:
+            return len(self._chunks)
 
     def get_raw_transcript(self) -> str:
-        return "\n".join(self._chunks)
+        with self._lock:
+            return "\n".join(self._chunks)
 
     def stop(self) -> MeetingNotesResult:
-        self.active = False
-        raw = self.get_raw_transcript()
-        return process_meeting_notes(raw, title_hint=self.title)
+        with self._lock:
+            self.active = False
+            raw = "\n".join(self._chunks)
+            title = self.title
+        return process_meeting_notes(raw, title_hint=title)
 
 
 _THEME_ALIASES: dict[str, str] = {

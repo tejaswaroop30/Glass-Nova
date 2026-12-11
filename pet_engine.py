@@ -450,7 +450,8 @@ class PetWidget(QWidget):
             return
         centre = self.frameGeometry().center()
         if not any(screen.availableGeometry().contains(centre) for screen in screens):
-            geometry = QGuiApplication.primaryScreen().availableGeometry()
+            primary = QGuiApplication.primaryScreen() or screens[0]
+            geometry = primary.availableGeometry()
             self.move(geometry.right() - self.width() - 24,
                       geometry.bottom() - self.height() - 35)
 
