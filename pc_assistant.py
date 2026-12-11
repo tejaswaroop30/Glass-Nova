@@ -1037,6 +1037,7 @@ class LiveManager:
         self.session = None
         self.ready = asyncio.Event()
         self.stop_evt = asyncio.Event()
+        self._mode_wake_evt = asyncio.Event()
         self.send_lock = asyncio.Lock()
         self._mic_lock = asyncio.Lock()
         self._tts_lock = threading.Lock()
@@ -1218,7 +1219,16 @@ class LiveManager:
                         self.voice_state.set_ai_backend("offline", new_label)
                         emit("status", v="offline")
                         self.emit_voice_state()
-                await self._sleep_or_stop(0.5)
+                self._mode_wake_evt.clear()
+                wait_tasks = [
+                    asyncio.create_task(self.stop_evt.wait()),
+                    asyncio.create_task(self._mode_wake_evt.wait()),
+                ]
+                try:
+                    await asyncio.wait(wait_tasks, timeout=0.5, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for wt in wait_tasks:
+                        wt.cancel()
                 continue
             last_offline_label = None
             active_model = live_candidates[min(model_idx, len(live_candidates) - 1)]
@@ -1756,7 +1766,7 @@ class LiveManager:
                     msg = f"[Offline AI • {used_model}] {agent_msg}".strip()
                     emit("model", text=msg)
                     emit("turn_end", interrupted=False)
-                    if from_voice or not self.ready.is_set():
+                    if from_voice and self.voice_output:
                         self._speak_offline_tts(agent_msg)
                     self.set_state(self._rest_state())
                     return True
@@ -1817,7 +1827,7 @@ class LiveManager:
         emit("tool", name=act_name, result=msg)
         emit("model", text=msg)
         emit("turn_end", interrupted=False)
-        if from_voice or not self.ready.is_set():
+        if from_voice and self.voice_output:
             self._speak_offline_tts(msg)
         self.set_state(self._rest_state())
         return True
@@ -1925,48 +1935,179 @@ class LiveManager:
                     self._speak_offline_tts(prod_reply.replace("•", ""))
                 self.set_state(self._rest_state())
                 continue
-            # If Offline Mode is preferred or Gemini Live is not connected right now, execute offline immediately
-            tried_offline = False
-            if self._preferred_ai_mode == "offline" or not self.ready.is_set() or self.session is None:
-                tried_offline = True
+            # Direct chat mode-switch commands ("switch to offline mode", "online mode", "hybrid mode")
+            low_mode_cmd = " ".join((text or "").strip().lower().split())
+            _mode_switch_map = {
+                "offline mode": "offline",
+                "switch to offline mode": "offline",
+                "use offline mode": "offline",
+                "go offline": "offline",
+                "online mode": "online",
+                "switch to online mode": "online",
+                "use online mode": "online",
+                "go online": "online",
+                "hybrid mode": "hybrid",
+                "switch to hybrid mode": "hybrid",
+                "use hybrid mode": "hybrid",
+            }
+            if low_mode_cmd in _mode_switch_map:
+                target_m = _mode_switch_map[low_mode_cmd]
+                await self._apply_ai_mode_async(target_m, notify_chat=True)
+                continue
+
+            # If strict Offline Mode is active, execute offline immediately (never wait on or call Gemini Cloud)
+            if self._preferred_ai_mode == "offline":
                 if await self._execute_offline_action(text, from_voice=False):
                     continue
-                if self._preferred_ai_mode == "offline":
-                    self.set_state(self._rest_state())
-                    emit("error", text="Offline Local Mode is active. Deterministic commands work anytime, or start Ollama for local AI replies.")
-                    continue
+                self.set_state(self._rest_state())
+                emit("error", text="Offline Local Mode is active. Deterministic commands work anytime, or start Ollama for local AI replies.")
+                continue
+
+            # Online / Hybrid Mode: wait briefly for Gemini Live to finish connecting before falling back
             sent = False
-            for _attempt in range(2):
-                try:
-                    await asyncio.wait_for(self.ready.wait(), 2.0)
-                except asyncio.TimeoutError:
-                    break
-                sess = self.session
-                if sess is None:
-                    continue
-                try:
-                    self.set_state("thinking")
-                    async with self.send_lock:
-                         try:
-                             await sess.send_realtime_input(text=text)
-                         except TypeError:
-                             await sess.send_client_content(
-                                 turns=types.Content(role="user", parts=[types.Part.from_text(text=text)]),
-                                 turn_complete=True
-                             )
-                    sent = True
+            if self.client is not None:
+                for _attempt in range(2):
+                    try:
+                        await asyncio.wait_for(self.ready.wait(), 2.5)
+                    except asyncio.TimeoutError:
+                        break
+                    sess = self.session
+                    if sess is None or self._preferred_ai_mode == "offline":
+                        continue
+                    try:
+                        self.set_state("thinking")
+                        async with self.send_lock:
+                            try:
+                                await sess.send_realtime_input(text=text)
+                            except TypeError:
+                                await sess.send_client_content(
+                                    turns=types.Content(role="user", parts=[types.Part.from_text(text=text)]),
+                                    turn_complete=True,
+                                )
+                        sent = True
+                        if not text.startswith("[System notification:"):
+                            offline_context.add_turn("user", text)
+                        break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:
+                        emit("log", text=f"[chat] send failed: {type(e).__name__}: {e}")
+                        await asyncio.sleep(0.25)
+
+            # Seamless Online Text API fallback when Gemini Live WebSocket is temporarily unavailable
+            if not sent and self.client is not None and self._preferred_ai_mode in ("online", "hybrid"):
+                fallback_reply = await asyncio.to_thread(self._generate_online_text_fallback, text)
+                if fallback_reply:
+                    emit("model", text=fallback_reply)
+                    emit("turn_end", interrupted=False)
                     if not text.startswith("[System notification:"):
                         offline_context.add_turn("user", text)
-                    break
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:
-                    emit("log", text=f"[chat] send failed: {type(e).__name__}: {e}")
-                    await asyncio.sleep(0.25)
+                        offline_context.add_turn("assistant", fallback_reply)
+                    self.set_state(self._rest_state())
+                    sent = True
+
             if not sent:
-                if tried_offline or not await self._execute_offline_action(text, from_voice=False):
+                if self._preferred_ai_mode == "online":
+                    self.set_state(self._rest_state())
+                    if self.client is None:
+                        emit("error", text="Online Mode requires a GEMINI_API_KEY (add one in Settings → API Key, or switch to Offline Mode).")
+                    else:
+                        emit("error", text="Online Mode could not reach Gemini right now. Check your internet connection or switch to Hybrid/Offline Mode.")
+                    continue
+                if not await self._execute_offline_action(text, from_voice=False):
                     self.set_state(self._rest_state())
                     emit("error", text="Gemini Live is currently offline. Local commands (e.g., 'open calculator', 'open downloads', 'mute volume', 'take screenshot', 'system status', 'what time is it') work offline right now!")
+
+    def _generate_online_text_fallback(self, text: str) -> str:
+        """Fallback to standard Gemini Flash generate_content when Gemini Live WebSocket is unavailable."""
+        if self.client is None or self._preferred_ai_mode == "offline":
+            return ""
+        try:
+            from screen_agent import get_vision_models
+            candidates = get_vision_models() or ["gemini-2.5-flash", "gemini-2.0-flash"]
+        except Exception:
+            candidates = ["gemini-2.5-flash", "gemini-2.0-flash"]
+        recent = ""
+        try:
+            hist = offline_context.get_recent_turns(limit=4) if hasattr(offline_context, "get_recent_turns") else []
+            if hist:
+                recent = "\n".join(f"{t.get('role', 'user')}: {t.get('content', '')}" for t in hist) + "\n"
+        except Exception:
+            pass
+        prompt = f"{recent}user: {text}" if recent else text
+        for model_name in candidates[:3]:
+            try:
+                resp = self.client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction="You are Glass Nova, a concise, helpful Windows AI desktop assistant.",
+                        temperature=0.4,
+                        max_output_tokens=700,
+                    ),
+                )
+                ans = str(getattr(resp, "text", "") or "").strip()
+                if ans:
+                    emit("log", text=f"[chat] Answered via Gemini Text API fallback ({model_name}).")
+                    return ans
+            except Exception:
+                continue
+        return ""
+
+    async def _apply_ai_mode_async(self, req_mode: str, notify_chat: bool = False):
+        req_mode = str(req_mode or "hybrid").strip().lower()
+        if req_mode not in ("offline", "hybrid", "online"):
+            return
+        try:
+            import screen_agent
+            screen_agent.set_offline_mode(req_mode == "offline")
+        except Exception:
+            pass
+        if req_mode == "online" and self.client is None:
+            self._preferred_ai_mode = "offline"
+            try:
+                import screen_agent
+                screen_agent.set_offline_mode(True)
+            except Exception:
+                pass
+            provider = self._detect_offline_provider_label()
+            self.voice_state.set_ai_backend("offline", provider)
+            self.emit_voice_state()
+            msg = "Online mode requires GEMINI_API_KEY in Settings → API Key. Staying in Offline Local Mode."
+            emit("log", text=f"[AI Mode] {msg}")
+            if notify_chat:
+                emit("model", text=msg)
+                emit("turn_end", interrupted=False)
+                self.set_state(self._rest_state())
+            return
+
+        self._preferred_ai_mode = req_mode
+        if req_mode == "offline":
+            self.ready.clear()
+            sess = self.session
+            self.session = None
+            if sess is not None:
+                try:
+                    await sess.close()
+                except Exception:
+                    pass
+        else:
+            self._mode_wake_evt.set()
+        provider = self._detect_offline_provider_label() if req_mode == "offline" else (
+            f"Gemini Live ({MODEL})" if (self.ready.is_set() and self.session is not None) else "Connecting to Gemini..."
+        )
+        self.voice_state.set_ai_backend(req_mode, provider)
+        self.emit_voice_state()
+        emit("log", text=f"[AI Mode] Preference set to '{req_mode}'.")
+        if notify_chat:
+            labels = {
+                "offline": "Switched to Offline Local Mode (100% local, zero cloud calls).",
+                "online": "Switched to Online Mode (Gemini Cloud).",
+                "hybrid": "Switched to Hybrid Mode (Gemini Online with automatic Offline fallback).",
+            }
+            emit("model", text=labels[req_mode])
+            emit("turn_end", interrupted=False)
+            self.set_state(self._rest_state())
 
     async def _handle_image_prompt(self, text: str, image_b64: str, mime_type: str = "image/jpeg"):
         """Analyze a user-attached image with Gemini Vision (or local Ollama vision when offline) and share context with Live."""
@@ -1986,20 +2127,30 @@ class LiveManager:
                 "Answer clearly and concisely based directly on what you see in the image. "
                 "Do not reveal or transcribe passwords, API keys, or payment secrets."
             )
+            if self._preferred_ai_mode == "offline" or self.client is None:
+                local_res = offline_ollama.analyze_image_local(
+                    image_bytes=img_bytes,
+                    question=vision_prompt,
+                    require_screen_permission=False,
+                )
+                if local_res.get("ok") and local_res.get("message"):
+                    return str(local_res["message"]).strip()
+                raise RuntimeError(str(local_res.get("message") or "Offline image analysis requires Ollama with a vision model (e.g., moondream)."))
             try:
                 client = get_client()
                 return str(generate_screen_vision(client, img_bytes, vision_prompt, "Attached Image") or "").strip()
             except Exception as online_err:
-                try:
-                    local_res = offline_ollama.analyze_image_local(
-                        image_bytes=img_bytes,
-                        question=vision_prompt,
-                        require_screen_permission=False,
-                    )
-                    if local_res.get("ok") and local_res.get("message"):
-                        return str(local_res["message"]).strip()
-                except Exception:
-                    pass
+                if self._preferred_ai_mode == "hybrid":
+                    try:
+                        local_res = offline_ollama.analyze_image_local(
+                            image_bytes=img_bytes,
+                            question=vision_prompt,
+                            require_screen_permission=False,
+                        )
+                        if local_res.get("ok") and local_res.get("message"):
+                            return str(local_res["message"]).strip()
+                    except Exception:
+                        pass
                 raise online_err
 
         try:
@@ -2491,24 +2642,7 @@ class LiveManager:
                 elif cmd == "voice_output":
                     self.set_spoken_replies(bool(msg.get("on", msg.get("enabled", True))))
                 elif cmd == "set_ai_mode":
-                    req_mode = str(msg.get("mode", "hybrid")).strip().lower()
-                    if req_mode in ("offline", "hybrid", "online"):
-                        self._preferred_ai_mode = req_mode
-                        if req_mode == "offline":
-                            self.ready.clear()
-                            sess = self.session
-                            self.session = None
-                            if sess is not None:
-                                try:
-                                    await sess.close()
-                                except Exception:
-                                    pass
-                        provider = self._detect_offline_provider_label() if req_mode == "offline" else (
-                            f"Gemini Live ({MODEL})" if (self.ready.is_set() and self.session is not None) else self._detect_offline_provider_label()
-                        )
-                        self.voice_state.set_ai_backend(req_mode, provider)
-                        self.emit_voice_state()
-                        emit("log", text=f"[AI Mode] Preference set to '{req_mode}'.")
+                    await self._apply_ai_mode_async(str(msg.get("mode", "hybrid")).strip().lower(), notify_chat=False)
                 elif cmd == "perm_response":
                     req_id = msg.get("id")
                     decision = msg.get("decision", "deny")

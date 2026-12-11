@@ -515,6 +515,55 @@ class TestOfflineRouterToolDefsAndLiveManagerHybrid(unittest.TestCase):
         finally:
             pa.client = orig_client
 
+    def test_online_and_offline_chat_mode_hardening(self):
+        import asyncio
+        import pc_assistant as pa
+        import screen_agent
+        import nova_offline_ai as noai
+        from permissions import permissions
+
+        # 1. screen_agent.set_offline_mode(True) skips Gemini Cloud completely
+        try:
+            screen_agent.set_offline_mode(True)
+            with mock.patch.object(permissions, "request_permission", return_value=True), \
+                 mock.patch.object(screen_agent, "capture_screen_jpeg", return_value=b"fake_jpg"), \
+                 mock.patch.object(screen_agent, "get_client") as m_cloud, \
+                 mock.patch.object(noai.OllamaClient, "analyze_image_local", return_value={"ok": True, "model": "moondream", "message": "Local OCR result"}):
+                s_res = screen_agent.analyze_screen("Read screen")
+            self.assertTrue(s_res["ok"])
+            self.assertEqual(s_res["message"], "Local OCR result")
+            m_cloud.assert_not_called()
+        finally:
+            screen_agent.set_offline_mode(False)
+
+        # 2. _apply_ai_mode_async switches modes cleanly, guards missing API key, and wakes session_loop
+        mgr_no_key = pa.LiveManager(None)
+        asyncio.run(mgr_no_key._apply_ai_mode_async("online", notify_chat=False))
+        self.assertEqual(mgr_no_key._preferred_ai_mode, "offline")
+
+        from types import SimpleNamespace
+        fake_client = mock.MagicMock()
+        fake_client.models.generate_content.return_value = SimpleNamespace(text="Hello from Gemini Flash!")
+        mgr = pa.LiveManager(fake_client)
+        asyncio.run(mgr._apply_ai_mode_async("offline", notify_chat=False))
+        self.assertEqual(mgr._preferred_ai_mode, "offline")
+        self.assertTrue(screen_agent.is_offline_mode())
+        # Fallback text API MUST NOT run in offline mode
+        self.assertEqual(mgr._generate_online_text_fallback("hi"), "")
+
+        asyncio.run(mgr._apply_ai_mode_async("online", notify_chat=False))
+        self.assertEqual(mgr._preferred_ai_mode, "online")
+        self.assertFalse(screen_agent.is_offline_mode())
+        self.assertTrue(mgr._mode_wake_evt.is_set())
+        # Online text fallback works seamlessly when Live WebSocket is down
+        self.assertEqual(mgr._generate_online_text_fallback("hi"), "Hello from Gemini Flash!")
+
+        # 3. Typed offline chat does NOT trigger SAPI TTS unexpectedly
+        with mock.patch.object(mgr, "_speak_offline_tts") as m_tts:
+            handled = mgr.execute_offline_action_sync("what is 12 + 8", from_voice=False)
+            self.assertTrue(handled)
+            m_tts.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

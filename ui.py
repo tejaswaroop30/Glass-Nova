@@ -166,9 +166,12 @@ class Nova(QMainWindow):
         self.wake_badge.setStyleSheet('padding:3px 10px;background:rgba(30,120,180,90);border:1px solid rgba(80,210,255,140);border-radius:10px;font-size:9pt;font-weight:600;color:#a5f1ff')
         self.wake_badge.setToolTip('Local offline wake-word monitoring status (separate from conversational microphone listening)')
         tb.addWidget(self.wake_badge)
-        self.mode_badge = QLabel('⚡ Hybrid • Starting')
+        self.mode_badge = QPushButton('⚡ Hybrid • Starting')
+        self.mode_badge.setFlat(True)
+        self.mode_badge.setCursor(Qt.PointingHandCursor)
         self.mode_badge.setStyleSheet('padding:3px 10px;background:rgba(45,75,145,110);border:1px solid rgba(110,180,255,135);border-radius:10px;font-size:9pt;font-weight:600;color:#cde8ff')
-        self.mode_badge.setToolTip('Current AI mode (Offline / Online / Hybrid) and active provider')
+        self.mode_badge.setToolTip('Click to switch AI mode: Hybrid → Online → Offline')
+        self.mode_badge.clicked.connect(self.cycle_ai_mode)
         tb.addWidget(self.mode_badge)
         self.screen_badge = QLabel('👁 Screen Active')
         self.screen_badge.setStyleSheet('padding:3px 10px;background:rgba(20,160,180,140);border:1px solid #39e5ff;border-radius:10px;font-size:9pt;font-weight:700;color:#ffffff')
@@ -2787,6 +2790,32 @@ class Nova(QMainWindow):
         if self.send_text_message(msg):
             self.chat_input.clear()
             self.chat_input.setFocus()
+    def set_ai_mode(self, mode: str):
+        """Switch Glass Nova's AI mode ('hybrid', 'online', or 'offline'), persist it, and notify the backend."""
+        clean = str(mode or 'hybrid').strip().lower()
+        if clean not in ('hybrid', 'online', 'offline'):
+            return
+        self.ai_mode = clean
+        self.settings.setValue('ai_mode', clean)
+        if clean == 'offline':
+            self.ai_provider = 'Local'
+        elif clean == 'online':
+            self.ai_provider = 'Gemini Cloud'
+        else:
+            self.ai_provider = 'Auto'
+        if hasattr(self, 'voice_state'):
+            self.voice_state.set_ai_backend(self.ai_mode, self.ai_provider)
+        self._sync_voice_control_ui()
+        if self.process.state() == QProcess.Running:
+            self.send_cmd(cmd='set_ai_mode', mode=clean)
+        self.append_log(f'[AI Mode] Switched to {clean.capitalize()} mode.')
+
+    def cycle_ai_mode(self):
+        order = ('hybrid', 'online', 'offline')
+        cur = str(getattr(self, 'ai_mode', 'hybrid') or 'hybrid').strip().lower()
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 'hybrid'
+        self.set_ai_mode(nxt)
+
     def _voice_out_text(self):
         txt = 'Spoken replies: On   (click to turn off)' if self.voice_output else 'Spoken replies: Off   (click to turn on)'
         if hasattr(self, 'voice_out_btn'): self.voice_out_btn.setText(txt)

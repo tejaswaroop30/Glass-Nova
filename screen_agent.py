@@ -27,6 +27,17 @@ VISION_MODEL = os.getenv("VISION_MODEL", "gemini-2.5-flash")
 
 _client = None
 _working_vision_model = None
+_offline_only = False
+
+
+def set_offline_mode(enabled: bool) -> None:
+    """When enabled, analyze_screen skips Gemini Cloud and uses local Ollama vision/OCR only."""
+    global _offline_only
+    _offline_only = bool(enabled)
+
+
+def is_offline_mode() -> bool:
+    return bool(_offline_only or os.environ.get("NOVA_OFFLINE_ONLY", "").strip() == "1")
 
 def get_vision_models() -> list:
     """Return ordered candidate vision models, prioritizing any model already verified to work."""
@@ -728,12 +739,7 @@ def analyze_screen(query: str = "Explain what is on the screen and identify key 
     try:
         active_window = get_active_window_title()
         image_bytes = capture_screen_jpeg()
-        try:
-            client = get_client()
-            answer = generate_screen_vision(client, image_bytes, query, active_window)
-            engine = "gemini"
-        except Exception as online_err:
-            # Offline fallback: try local Ollama vision model or local OCR
+        if is_offline_mode():
             from nova_offline_ai import OllamaClient
             local_res = OllamaClient().analyze_image_local(
                 image_bytes=image_bytes,
@@ -744,7 +750,25 @@ def analyze_screen(query: str = "Explain what is on the screen and identify key 
                 answer = str(local_res.get("message") or "")
                 engine = local_res.get("model") or local_res.get("engine") or "local_vision"
             else:
-                raise RuntimeError(f"{online_err} | {local_res.get('message', 'Offline vision unavailable')}")
+                raise RuntimeError(str(local_res.get("message") or "Offline vision unavailable (start Ollama with a vision model like moondream)."))
+        else:
+            try:
+                client = get_client()
+                answer = generate_screen_vision(client, image_bytes, query, active_window)
+                engine = "gemini"
+            except Exception as online_err:
+                # Offline fallback: try local Ollama vision model or local OCR
+                from nova_offline_ai import OllamaClient
+                local_res = OllamaClient().analyze_image_local(
+                    image_bytes=image_bytes,
+                    question=f"User question: {query}\nFocused window: {active_window}",
+                    require_screen_permission=False,
+                )
+                if local_res.get("ok"):
+                    answer = str(local_res.get("message") or "")
+                    engine = local_res.get("model") or local_res.get("engine") or "local_vision"
+                else:
+                    raise RuntimeError(f"{online_err} | {local_res.get('message', 'Offline vision unavailable')}")
 
         if not answer:
             answer = "I looked at your screen, but could not discern any specific text or UI details."
