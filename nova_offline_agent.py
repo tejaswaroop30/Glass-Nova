@@ -39,21 +39,20 @@ If the user's request is ambiguous or risky, respond with {"mode": "ask_user", "
 
 
 def _extract_action_plan_json(text: str) -> Optional[Dict[str, Any]]:
-    """Safely extract a JSON object that specifically has mode in ('plan', 'ask_user').
-    Uses JSONDecoder.raw_decode so normal coding answers containing braces or JSON examples are never misparsed."""
+    """Safely extract a standalone JSON action plan object with mode in ('plan', 'ask_user').
+    Rejects JSON snippets merely quoted inside longer prose explanations."""
     raw = (text or "").strip()
     if not raw or '"mode"' not in raw:
         return None
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
-    decoder = json.JSONDecoder()
-    for match in re.finditer(r"\{", cleaned):
-        start_idx = match.start()
-        try:
-            obj, _ = decoder.raw_decode(cleaned[start_idx:])
-            if isinstance(obj, dict) and obj.get("mode") in ("plan", "ask_user"):
-                return obj
-        except Exception:
-            continue
+    if not cleaned.startswith("{"):
+        return None
+    try:
+        obj = json.loads(cleaned)
+        if isinstance(obj, dict) and obj.get("mode") in ("plan", "ask_user"):
+            return obj
+    except Exception:
+        pass
     return None
 
 
@@ -61,15 +60,15 @@ def _build_local_memory_and_task_snippet() -> str:
     """Load user-saved local memories and active tasks to preserve offline memory continuity."""
     parts: List[str] = []
     try:
-        from tools_state import _load_state, _MEMORY_FILE, _TASK_FILE
-        mem_state = _load_state(_MEMORY_FILE, {"memories": []})
-        memories = mem_state.get("memories") or []
+        from tools_state import memory_control, task_control
+        m_res = memory_control(action="list")
+        memories = (m_res.get("memories") or []) if isinstance(m_res, dict) else []
         if memories:
             mem_lines = [f"- {m.get('key')}: {m.get('value')}" for m in memories[-10:] if m.get("key")]
             if mem_lines:
                 parts.append("Saved User Memories:\n" + "\n".join(mem_lines))
-        task_state = _load_state(_TASK_FILE, {"tasks": []})
-        tasks = [t for t in (task_state.get("tasks") or []) if t.get("status") != "completed"]
+        t_res = task_control(action="list")
+        tasks = [t for t in ((t_res.get("tasks") or []) if isinstance(t_res, dict) else []) if t.get("status") != "completed"]
         if tasks:
             task_lines = [f"- {t.get('title')} [{t.get('status', 'active')}]" for t in tasks[:8] if t.get("title")]
             if task_lines:

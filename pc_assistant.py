@@ -1047,6 +1047,7 @@ class LiveManager:
         self.send_lock = asyncio.Lock()
         self._mic_lock = asyncio.Lock()
         self._tts_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         self._tts_epoch = 0
         self._sapi_voice = None
         self._shutdown_done = False
@@ -1170,9 +1171,10 @@ class LiveManager:
         return "listening" if self.mic_on else "idle"
 
     def set_state(self, s):
-        if s == self.state:
-            return
-        self.state = s
+        with self._state_lock:
+            if s == self.state:
+                return
+            self.state = s
         if s in ("speaking", "thinking"):
             ducker.reset_holds()
             ducker.hold()
@@ -2404,23 +2406,35 @@ class LiveManager:
 
     async def reminder_loop(self):
         while not self.closing:
-            await self.ready.wait()
             try:
                 result = await asyncio.to_thread(task_control, action="due")
                 if result.get("ok"):
                     for task in result.get("tasks", []):
-                        sess = self.session
-                        if sess is None or self.closing:
+                        if self.closing:
                             break
-                        notice = (
-                            "[PC reminder scheduler] A saved reminder is due. Tell the user briefly: "
-                            f"{task.get('title', 'Untitled task')}. "
-                            "Do not take any action on the task unless the user asks."
-                        )
-                        async with self.send_lock:
-                            await sess.send_realtime_input(text=notice)
+                        title = task.get("title", "Untitled task")
+                        sess = self.session if (self.ready.is_set() and self._preferred_ai_mode != "offline") else None
+                        if sess is not None:
+                            notice = (
+                                "[PC reminder scheduler] A saved reminder is due. Tell the user briefly: "
+                                f"{title}. "
+                                "Do not take any action on the task unless the user asks."
+                            )
+                            async with self.send_lock:
+                                try:
+                                    await sess.send_realtime_input(text=notice)
+                                except TypeError:
+                                    await sess.send_client_content(
+                                        turns=types.Content(role="user", parts=[types.Part.from_text(text=notice)]),
+                                        turn_complete=True,
+                                    )
+                        else:
+                            emit("model", text=f"⏰ Reminder due: {title}")
+                            emit("turn_end", interrupted=False)
+                            if self.voice_output:
+                                self._speak_offline_tts(f"Reminder: {title}")
                         await asyncio.to_thread(task_control, action="mark_reminded", task_id=task.get("id", ""))
-                        emit("log", text=f"[reminder] due: {task.get('title', 'Untitled task')}")
+                        emit("log", text=f"[reminder] due: {title}")
                         await asyncio.sleep(1)
             except asyncio.CancelledError:
                 raise
@@ -2465,30 +2479,30 @@ class LiveManager:
                                 emit("turn_end", interrupted=False)
                                 continue
                             elif kind == "walkthrough_next":
-                                res = walkthrough_control(action="next")
+                                res = await asyncio.to_thread(walkthrough_control, action="next")
                                 emit("model", text=res.get("message", ""))
                                 emit("turn_end", interrupted=False)
                                 continue
                             elif kind == "walkthrough_back":
-                                res = walkthrough_control(action="back")
+                                res = await asyncio.to_thread(walkthrough_control, action="back")
                                 emit("model", text=res.get("message", ""))
                                 emit("turn_end", interrupted=False)
                                 continue
                             elif kind == "walkthrough_stop":
-                                res = walkthrough_control(action="stop")
+                                res = await asyncio.to_thread(walkthrough_control, action="stop")
                                 emit("model", text=res.get("message", ""))
                                 emit("turn_end", interrupted=False)
                                 continue
                             elif kind == "cancel_operation":
                                 offline_agent.cancel()
-                                self.stop_offline_tts()
+                                self.stop_speaking_now()
                                 if _active_workflow_player is not None:
                                     _active_workflow_player.cancel()
                                 if workflow_recorder.is_recording:
                                     workflow_recorder.cancel()
                                     _emit_workflows_sync()
                                 if _active_walkthrough is not None and _active_walkthrough.active:
-                                    walkthrough_control(action="stop")
+                                    await asyncio.to_thread(walkthrough_control, action="stop")
                                 emit("model", text="Cancelled active operation.")
                                 emit("turn_end", interrupted=False)
                                 continue
@@ -2660,6 +2674,9 @@ class LiveManager:
                     self.set_spoken_replies(bool(msg.get("on", msg.get("enabled", True))))
                 elif cmd == "set_ai_mode":
                     await self._apply_ai_mode_async(str(msg.get("mode", "hybrid")).strip().lower(), notify_chat=False)
+                elif cmd == "clear_context":
+                    offline_context.clear()
+                    emit("log", text="[Chat] Cleared local conversation context.")
                 elif cmd == "perm_response":
                     req_id = msg.get("id")
                     decision = msg.get("decision", "deny")

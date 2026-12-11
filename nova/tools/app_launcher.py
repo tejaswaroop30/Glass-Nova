@@ -484,7 +484,7 @@ def open_app(app: str, new_window: bool = False):
         "powershell": None, "command prompt": None, "cmd": None,
     }
     _blocked_shells = {
-        "powershell", "pwsh", "command prompt", "cmd", "wt", "windowsterminal",
+        "powershell", "pwsh", "command prompt", "cmd", "wt", "windowsterminal", "windows terminal",
         "python", "pythonw", "py", "node", "wscript", "cscript", "mshta",
         "rundll32", "regsvr32", "certutil", "bitsadmin", "msiexec", "reg",
         "regedit", "schtasks", "wmic", "sc", "net", "netsh", "curl",

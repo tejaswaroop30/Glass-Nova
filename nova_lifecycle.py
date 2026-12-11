@@ -89,10 +89,22 @@ class LifecycleManager:
                 continue
             try:
                 comp.start_fn()
+                stop_now = False
                 with self._lock:
-                    comp.started = True
-                    comp.last_error = ""
-                results[comp.name] = True
+                    if self.state in ("shutting_down", "stopped"):
+                        stop_now = True
+                        comp.started = False
+                    else:
+                        comp.started = True
+                        comp.last_error = ""
+                if stop_now and comp.stop_fn is not None:
+                    try:
+                        comp.stop_fn()
+                    except Exception:
+                        pass
+                    results[comp.name] = False
+                else:
+                    results[comp.name] = True
             except Exception as exc:
                 err_msg = f"[Lifecycle] Failed to start '{comp.name}': {type(exc).__name__}: {exc}"
                 with self._lock:

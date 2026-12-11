@@ -36,8 +36,11 @@ def load_calendar_ics_url(config_path: Path | None = None) -> str:
     if not p.is_file():
         return ""
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return str(data.get("calendar_ics_url") or "").strip()
+        from nova_dpapi import load_protected_json
+        data = load_protected_json(p)
+        if isinstance(data, dict):
+            return str(data.get("calendar_ics_url") or "").strip()
+        return ""
     except Exception:
         return ""
 
@@ -48,20 +51,18 @@ def save_calendar_ics_url(url: str, config_path: Path | None = None) -> tuple[bo
         return False, "Calendar URL must be a valid public HTTPS .ics link (e.g., from Google Calendar settings)."
     p = config_path or get_productivity_config_path()
     try:
+        from nova_dpapi import dump_protected_json, load_protected_json
         p.parent.mkdir(parents=True, exist_ok=True)
         existing = {}
         if p.is_file():
             try:
-                existing = json.loads(p.read_text(encoding="utf-8"))
-                if not isinstance(existing, dict):
-                    existing = {}
+                loaded = load_protected_json(p)
+                if isinstance(loaded, dict):
+                    existing = loaded
             except Exception:
                 existing = {}
-        import uuid
         existing["calendar_ics_url"] = clean
-        tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex}.tmp")
-        tmp.write_text(json.dumps(existing, indent=2), encoding="utf-8")
-        os.replace(tmp, p)
+        dump_protected_json(p, existing, indent=2)
         return True, "Calendar link saved." if clean else "Calendar link cleared."
     except Exception as exc:
         return False, f"Could not save calendar settings: {exc}"
@@ -451,7 +452,17 @@ def try_handle_productivity_command(text: str, list_tasks_fn=None) -> str | None
             except Exception:
                 pass
         ics_url = load_calendar_ics_url()
-        cal_evs, cal_err = fetch_ics_events_today(ics_url, timeout=4.0) if ics_url else ([], "")
+        offline_only = False
+        try:
+            from screen_agent import is_offline_mode
+            offline_only = is_offline_mode()
+        except Exception:
+            offline_only = False
+        cal_evs, cal_err = (
+            ([], "Calendar refresh skipped in Offline Mode.")
+            if (ics_url and offline_only)
+            else (fetch_ics_events_today(ics_url, timeout=4.0) if ics_url else ([], ""))
+        )
         return build_daily_briefing(tasks=tasks, calendar_events=cal_evs, calendar_error=cal_err)
 
     m_cal = re.match(

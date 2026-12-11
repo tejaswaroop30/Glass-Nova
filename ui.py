@@ -153,6 +153,7 @@ class Nova(QMainWindow):
             show_companion=self._show_companion_only,
             hide_companion=self._hide_companion_only,
             bring_main_window_forward=self.open_main_window,
+            is_visible=lambda: bool(self.orb and self.orb.isVisible()),
         )
         self.walkthrough_overlay = WalkthroughHighlightOverlay()
         self._active_region_selector = None
@@ -2563,6 +2564,13 @@ class Nova(QMainWindow):
             except Exception:
                 pass
         self._voice_btn_text(); self._refresh_status(); self.set_orb_state('idle'); self.append_log('Assistant stopped.')
+        if self.wake_enabled and not getattr(self, 'text_mode_active', False) and getattr(self, 'wake_listener', None) is not None:
+            try:
+                self.wake_listener.resume()
+            except Exception:
+                pass
+            if hasattr(self, '_update_wake_badge'):
+                self._update_wake_badge(paused=False)
         self._spotlight_turn_active = False
         if hasattr(self, 'spotlight') and self.spotlight is not None:
             if crashed:
@@ -2636,6 +2644,8 @@ class Nova(QMainWindow):
             self.chat_search_input.clear()
         self._refresh_chat_history_combo()
         self._render_chat()
+        if self.backend_running():
+            self.send_cmd(cmd='clear_context')
         if hasattr(self, 'chat_input') and self.chat_input is not None:
             self.chat_input.setFocus()
     def _ui_clear_chat_history(self):
@@ -2923,7 +2933,7 @@ class Nova(QMainWindow):
 
     def toggle_text_voice_mode(self):
         """One-click toggle between Text-Only Mode (Mic OFF, Spoken OFF, Wake-Word paused) and Voice Mode (Mic ON, Spoken ON)."""
-        if self.mic_on or self.mic_starting or self.voice_output or not self.text_mode_active:
+        if self.mic_on or self.mic_starting or self.voice_output:
             # Enter locked Text-Only Mode: stays in Text Mode indefinitely until user manually switches back
             self.text_mode_active = True
             self.settings.setValue('text_mode_active', 'true')

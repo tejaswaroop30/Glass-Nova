@@ -223,7 +223,7 @@ def _physical_click(cx: int, cy: int, button: str = "left", clicks: int = 1) -> 
             time.sleep(0.05)
 
 
-def uia_find_and_invoke(names, hwnds: Optional[List[int]] = None, invoke: bool = True) -> Dict[str, Any]:
+def uia_find_and_invoke(names, hwnds: Optional[List[int]] = None, invoke: bool = True, retry_delay: float = 0.6) -> Dict[str, Any]:
     """Find an element by exact accessible name (case-insensitive) inside target windows and
     activate it through UIAutomation Invoke / LegacyIAccessible (no coordinates needed).
     Returns {"found", "invoked", "coordinates", "name"}."""
@@ -237,7 +237,8 @@ def uia_find_and_invoke(names, hwnds: Optional[List[int]] = None, invoke: bool =
         targets = hwnds if hwnds is not None else _top_target_windows(3)
         metrics = get_screen_metrics()
         sw, sh = metrics["width"], metrics["height"]
-        for attempt in range(2):  # Chrome builds its web accessibility tree on first UIA query
+        attempts = 2 if retry_delay and retry_delay > 0 else 1
+        for attempt in range(attempts):  # Chrome builds its web accessibility tree on first UIA query
             for h in targets:
                 try:
                     root = uia.ElementFromHandle(h)
@@ -278,8 +279,8 @@ def uia_find_and_invoke(names, hwnds: Optional[List[int]] = None, invoke: bool =
                     except Exception:
                         pass
                     return result
-            if attempt == 0:
-                time.sleep(0.6)
+            if attempt == 0 and attempts > 1:
+                time.sleep(retry_delay)
     except Exception as e:
         result["error"] = f"{type(e).__name__}: {e}"
     return result
@@ -701,19 +702,6 @@ def verify_action_result(
             "unverified": False,
             "what_changed": str(parsed.get("what_changed") or ""),
             "reason": str(parsed.get("reason") or ""),
-            "visual_diff": diff_info,
-            "title_changed": title_changed,
-        }
-
-    # If Vision verification is unavailable, only confirm on strong structural UI evidence (window title change or UIA target transition),
-    # NEVER on a generic screen pixel change alone.
-    if title_changed or uia_disappeared:
-        what = f"Active window changed from '{before_title}' to '{after_title}'" if title_changed else f"UI element '{target_label}' activated and closed"
-        return {
-            "verified": True,
-            "unverified": False,
-            "what_changed": what,
-            "reason": "Verified via deterministic window/UIA state transition.",
             "visual_diff": diff_info,
             "title_changed": title_changed,
         }

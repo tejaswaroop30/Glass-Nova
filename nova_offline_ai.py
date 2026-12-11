@@ -171,6 +171,11 @@ class ConversationContextManager:
             msgs.append({"role": "user", "content": str(user_prompt or "").strip()})
             return msgs
 
+    def get_recent_turns(self, limit: int = 4) -> List[Dict[str, str]]:
+        with self._lock:
+            n = max(1, int(limit or 4))
+            return [dict(t) for t in self.turns[-n:]]
+
     def clear(self) -> None:
         with self._lock:
             self.rolling_summary = ""
@@ -184,6 +189,7 @@ class OllamaClient:
         raw_url = (base_url or DEFAULT_OLLAMA_URL).strip().rstrip("/")
         if raw_url and "://" not in raw_url:
             raw_url = f"http://{raw_url}"
+        raw_url = re.sub(r"^(https?://)(?:0\.0\.0\.0|\[::\])(?=(?::\d+)?(?:/|$))", r"\g<1>127.0.0.1", raw_url)
         self.base_url = raw_url
         self.timeout = float(timeout)
         self._lock = threading.RLock()

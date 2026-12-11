@@ -910,6 +910,56 @@ class ComprehensiveSecurityHardeningTests(unittest.TestCase):
         self.assertTrue(r_res.get("permission_denied"))
         m_res.assert_not_called()
 
+    def test_deep_audit_medium_and_low_fixes(self):
+        import nova_offline_ai as noai
+        import nova_offline_agent as noa
+        import nova_productivity
+        import screen_agent
+        import tools
+        from nova.tools.validation import validate_proposed_action
+
+        # 1. ConversationContextManager.get_recent_turns() & 0.0.0.0 Ollama host normalization
+        ctx = noai.ConversationContextManager()
+        ctx.add_turn("user", "Hello")
+        ctx.add_turn("assistant", "Hi!")
+        recent = ctx.get_recent_turns(limit=2)
+        self.assertEqual(len(recent), 2)
+        self.assertEqual(recent[-1]["content"], "Hi!")
+        ol = noai.OllamaClient(base_url="http://0.0.0.0:11434")
+        self.assertEqual(ol.base_url, "http://127.0.0.1:11434")
+
+        # 2. _extract_action_plan_json ignores JSON quoted inside prose explanations
+        prose = 'Here is an example: {"mode": "plan", "steps": [{"action": "open_app", "arguments": {"app": "calc"}}]}'
+        self.assertIsNone(noa._extract_action_plan_json(prose))
+        standalone = '{"mode": "plan", "steps": [{"action": "open_app", "arguments": {"app": "calc"}}]}'
+        self.assertIsNotNone(noa._extract_action_plan_json(standalone))
+
+        # 3. Calendar ICS URL saved via DPAPI and skipped in Offline Mode
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "prod.json"
+            ok, _ = nova_productivity.save_calendar_ics_url("https://calendar.google.com/calendar/ical/test.ics", config_path=cfg)
+            self.assertTrue(ok)
+            self.assertEqual(nova_productivity.load_calendar_ics_url(config_path=cfg), "https://calendar.google.com/calendar/ical/test.ics")
+        try:
+            screen_agent.set_offline_mode(True)
+            with patch.object(nova_productivity, "load_calendar_ics_url", return_value="https://calendar.google.com/calendar/ical/test.ics"), \
+                 patch.object(nova_productivity, "fetch_ics_events_today") as m_fetch:
+                reply = nova_productivity.try_handle_productivity_command("good morning nova")
+                self.assertIsNotNone(reply)
+                m_fetch.assert_not_called()
+        finally:
+            screen_agent.set_offline_mode(False)
+
+        # 4. open_app blocks "windows terminal" with space
+        r_wt = tools.open_app("windows terminal")
+        self.assertFalse(r_wt["ok"])
+
+        # 5. ACTION_SCHEMAS allows app_control(force=True) and take_screenshot(path=...)
+        ok_ac, _ = validate_proposed_action({"action": "app_control", "arguments": {"action": "close", "app": "notepad", "force": True}})
+        self.assertTrue(ok_ac)
+        ok_ss, _ = validate_proposed_action({"action": "take_screenshot", "arguments": {"path": "shot.png"}})
+        self.assertTrue(ok_ss)
+
 
 if __name__ == "__main__":
     unittest.main()

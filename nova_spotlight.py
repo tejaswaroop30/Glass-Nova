@@ -641,6 +641,8 @@ QPushButton#spotClipActionBtn:hover {{
 }}
 """
         self.setStyleSheet(css)
+        if getattr(self, "_reply_text", ""):
+            self._render_reply()
 
     def set_status(
         self,

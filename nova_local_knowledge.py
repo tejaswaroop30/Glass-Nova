@@ -221,9 +221,14 @@ class LocalKnowledgeStore:
                 if p.suffix.lower() not in _SUPPORTED_EXTS:
                     continue
                 try:
+                    if p.is_symlink():
+                        continue
+                    resolved_p = p.resolve()
+                    if not resolved_p.is_relative_to(folder.resolve()):
+                        continue
                     if not p.is_file() or p.stat().st_size > _MAX_FILE_BYTES:
                         continue
-                except OSError:
+                except (OSError, ValueError):
                     continue
                 files_seen += 1
                 text = redact_sensitive_text(extract_text_from_file(p))

@@ -491,22 +491,22 @@ def _inspect_youtube_player_state(browser_hwnd: int) -> Dict[str, Any]:
         uia_find_and_invoke = _call_da("uia_find_and_invoke")
         root = uia.ElementFromHandle(browser_hwnd)
 
-        pause_btn = uia_find_and_invoke(("Pause (k)", "Pause"), [browser_hwnd], invoke=False)
-        play_btn = uia_find_and_invoke(("Play (k)", "Play"), [browser_hwnd], invoke=False)
+        pause_btn = uia_find_and_invoke(("Pause (k)", "Pause"), [browser_hwnd], invoke=False, retry_delay=0.0)
+        play_btn = uia_find_and_invoke(("Play (k)", "Play"), [browser_hwnd], invoke=False, retry_delay=0.0) if not pause_btn.get("found") else {}
         if pause_btn.get("found"):
             state["playing"] = True
         elif play_btn.get("found"):
             state["playing"] = False
 
-        unmute_btn = uia_find_and_invoke(("Unmute (m)", "Unmute"), [browser_hwnd], invoke=False)
-        mute_btn = uia_find_and_invoke(("Mute (m)", "Mute"), [browser_hwnd], invoke=False)
+        unmute_btn = uia_find_and_invoke(("Unmute (m)", "Unmute"), [browser_hwnd], invoke=False, retry_delay=0.0)
+        mute_btn = uia_find_and_invoke(("Mute (m)", "Mute"), [browser_hwnd], invoke=False, retry_delay=0.0) if not unmute_btn.get("found") else {}
         if unmute_btn.get("found"):
             state["muted"] = True
         elif mute_btn.get("found"):
             state["muted"] = False
 
-        exit_fs_btn = uia_find_and_invoke(("Exit full screen (f)", "Exit full screen"), [browser_hwnd], invoke=False)
-        enter_fs_btn = uia_find_and_invoke(("Full screen (f)", "Full screen"), [browser_hwnd], invoke=False)
+        exit_fs_btn = uia_find_and_invoke(("Exit full screen (f)", "Exit full screen"), [browser_hwnd], invoke=False, retry_delay=0.0)
+        enter_fs_btn = uia_find_and_invoke(("Full screen (f)", "Full screen"), [browser_hwnd], invoke=False, retry_delay=0.0) if not exit_fs_btn.get("found") else {}
         if exit_fs_btn.get("found"):
             state["fullscreen"] = True
         elif enter_fs_btn.get("found") and state["fullscreen"] is None:
@@ -671,6 +671,8 @@ def control_youtube_video(action: str = "seek", timestamp: str = "", seconds: in
         b_fs = before_state.get("fullscreen")
         if act == "exit_fullscreen" and b_fs is False:
             return {"ok": True, "verified": True, "message": "Verified YouTube is already in normal (non-fullscreen) view."}
+        if act in ("fullscreen", "full_screen") and b_fs is True:
+            return {"ok": True, "verified": True, "message": "Verified YouTube is already in fullscreen view."}
         pyautogui.press("f")
         time.sleep(0.38)
         after_state = inspect_yt(chosen_hwnd)

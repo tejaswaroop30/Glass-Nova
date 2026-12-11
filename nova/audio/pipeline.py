@@ -277,7 +277,7 @@ async def process_offline_voice_pcm(raw_pcm: bytes, is_speech: bool, now: float,
 
     # Check for voice control commands
     from .vosk_wake import parse_voice_perm_decision
-    from nova.voice.control import match_voice_control_command
+    from nova_voice_control import match_voice_control_command
 
     vc_hit = match_voice_control_command(spoken)
     if vc_hit is not None:
