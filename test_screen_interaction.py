@@ -578,6 +578,52 @@ class UnifiedClickAndVerifyTests(unittest.TestCase):
         act_mode = nova_action_router.match_offline_command("switch to offline mode")
         self.assertIsNone(act_mode)
 
+    def test_fast_local_click_verification_skips_redundant_cloud_calls(self):
+        m1 = {
+            "bytes": _make_jpeg(1280, 720),
+            "screen_width": 1920, "screen_height": 1080,
+            "image_width": 1280, "image_height": 720,
+            "origin_x": 0, "origin_y": 0,
+            "active_window": "Page 1 - Browser",
+        }
+        m2_title = {
+            "bytes": _make_jpeg(1280, 720),
+            "screen_width": 1920, "screen_height": 1080,
+            "image_width": 1280, "image_height": 720,
+            "origin_x": 0, "origin_y": 0,
+            "active_window": "Page 2 - Browser",
+        }
+        # 1. Window title change verifies instantly without calling query_vision_json
+        with patch.object(desktop_agent, "query_vision_json") as m_q:
+            ver = desktop_agent.verify_action_result(m1, m2_title, "Click Next", (400, 400))
+            self.assertTrue(ver["verified"])
+            m_q.assert_not_called()
+
+        # 2. Localized UI control change with allow_fast_local_verify=True verifies instantly without cloud call
+        m2_local = {
+            "bytes": _make_jpeg(1280, 720, rect=(180, 180, 320, 320)),
+            "screen_width": 1920, "screen_height": 1080,
+            "image_width": 1280, "image_height": 720,
+            "origin_x": 0, "origin_y": 0,
+            "active_window": "Page 1 - Browser",
+        }
+        with patch.object(desktop_agent, "query_vision_json") as m_q2:
+            ver2 = desktop_agent.verify_action_result(
+                m1, m2_local, "Click Option B", (375, 375),
+                target_label="Option B", allow_fast_local_verify=True,
+            )
+            self.assertTrue(ver2["verified"])
+            m_q2.assert_not_called()
+
+        # 3. Video/default path (allow_fast_local_verify=False) still calls cloud Vision when title didn't change
+        with patch.object(desktop_agent, "query_vision_json", return_value={"verified": True, "what_changed": "ok", "reason": "ok"}) as m_q3:
+            ver3 = desktop_agent.verify_action_result(
+                m1, m2_local, "Click Skip Ad", (375, 375),
+                target_label="Skip Ad", allow_fast_local_verify=False,
+            )
+            self.assertTrue(ver3["verified"])
+            m_q3.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

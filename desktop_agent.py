@@ -186,10 +186,10 @@ def _physical_click(cx: int, cy: int, button: str = "left", clicks: int = 1) -> 
         except Exception:
             pass
     if activated_window:
-        time.sleep(0.12)
+        time.sleep(0.05)
 
     try:
-        pyautogui.moveTo(cx, cy, duration=0.15)
+        pyautogui.moveTo(cx, cy, duration=0.04)
     except Exception:
         pass
 
@@ -197,7 +197,7 @@ def _physical_click(cx: int, cy: int, button: str = "left", clicks: int = 1) -> 
         import ctypes
         user32 = ctypes.windll.user32
         user32.SetCursorPos(cx, cy)
-        time.sleep(0.08)  # let hover state (e.g. YouTube Skip button highlight) settle
+        time.sleep(0.03)  # brief hover settle
         down_flag, up_flag = {
             "left": (0x0002, 0x0004),
             "right": (0x0008, 0x0010),
@@ -206,20 +206,20 @@ def _physical_click(cx: int, cy: int, button: str = "left", clicks: int = 1) -> 
         for i in range(max(1, int(clicks))):
             user32.SetCursorPos(cx, cy)
             user32.mouse_event(down_flag, 0, 0, 0, 0)
-            time.sleep(0.06)
+            time.sleep(0.03)
             user32.mouse_event(up_flag, 0, 0, 0, 0)
             if i + 1 < clicks:
-                time.sleep(0.08)
+                time.sleep(0.05)
         return
     except Exception:
         pass
 
     for i in range(max(1, int(clicks))):
         pyautogui.mouseDown(x=cx, y=cy, button=button)
-        time.sleep(0.07)
+        time.sleep(0.03)
         pyautogui.mouseUp(x=cx, y=cy, button=button)
         if i + 1 < clicks:
-            time.sleep(0.09)
+            time.sleep(0.05)
 
 
 def uia_find_and_invoke(names, hwnds: Optional[List[int]] = None, invoke: bool = True) -> Dict[str, Any]:
@@ -323,14 +323,16 @@ def find_element_via_uia(name: str) -> Optional[Tuple[int, int]]:
                 pass
             return None
 
-        def _search_subtree(start_elem, max_depth: int = 8, max_nodes: int = 800) -> Optional[Tuple[int, int]]:
-            if not start_elem:
+        uia_deadline = time.monotonic() + 0.35
+
+        def _search_subtree(start_elem, max_depth: int = 8, max_nodes: int = 450) -> Optional[Tuple[int, int]]:
+            if not start_elem or time.monotonic() >= uia_deadline:
                 return None
             queue = [(start_elem, 0)]
             visited = 0
             exact_non_interactive = None
             substring_interactive = None
-            while queue and visited < max_nodes:
+            while queue and visited < max_nodes and time.monotonic() < uia_deadline:
                 node, depth = queue.pop(0)
                 visited += 1
                 try:
@@ -385,33 +387,39 @@ def find_element_via_uia(name: str) -> Optional[Tuple[int, int]]:
                 fg_hwnd = fg
             front = ([fg_hwnd] if fg_hwnd else []) + [h for h in _top_target_windows(2) if h != fg_hwnd]
             for h in front:
-                pt = _search_subtree(uia.ElementFromHandle(h), max_depth=9, max_nodes=900)
+                if time.monotonic() >= uia_deadline:
+                    break
+                pt = _search_subtree(uia.ElementFromHandle(h), max_depth=8, max_nodes=450)
                 if pt:
                     return pt
         except Exception:
             pass
 
-        # 2. Search inside any open File Explorer windows (CabinetWClass)
-        try:
-            user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
-            user32.FindWindowExW.restype = wintypes.HWND
-            exp_hwnd = None
-            for _ in range(10):
-                exp_hwnd = user32.FindWindowExW(None, exp_hwnd, "CabinetWClass", None)
-                if not exp_hwnd:
-                    break
-                if exp_hwnd == fg_hwnd:
-                    continue
-                exp_elem = uia.ElementFromHandle(exp_hwnd)
-                pt = _search_subtree(exp_elem, max_depth=9, max_nodes=900)
-                if pt:
-                    return pt
-        except Exception:
-            pass
+        # 2. Search inside open File Explorer windows (CabinetWClass) only if budget remains
+        if time.monotonic() < uia_deadline:
+            try:
+                user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+                user32.FindWindowExW.restype = wintypes.HWND
+                exp_hwnd = None
+                for _ in range(4):
+                    if time.monotonic() >= uia_deadline:
+                        break
+                    exp_hwnd = user32.FindWindowExW(None, exp_hwnd, "CabinetWClass", None)
+                    if not exp_hwnd:
+                        break
+                    if exp_hwnd == fg_hwnd:
+                        continue
+                    exp_elem = uia.ElementFromHandle(exp_hwnd)
+                    pt = _search_subtree(exp_elem, max_depth=6, max_nodes=250)
+                    if pt:
+                        return pt
+            except Exception:
+                pass
 
         # 3. Search top-level windows and shallow descendants (e.g., taskbar / desktop icons)
-        root = uia.GetRootElement()
-        return _search_subtree(root, max_depth=3, max_nodes=300)
+        if time.monotonic() < uia_deadline:
+            root = uia.GetRootElement()
+            return _search_subtree(root, max_depth=3, max_nodes=200)
     except Exception:
         pass
     return None
@@ -605,9 +613,11 @@ def verify_action_result(
     click_coords: Optional[Tuple[int, int]] = None,
     target_label: str = "",
     uia_existed_before: bool = False,
+    allow_fast_local_verify: bool = False,
 ) -> Dict[str, Any]:
     """Verify whether a UI action actually succeeded by comparing before/after screenshots, UIA state, and window state.
-    Never treats a generic screen pixel change by itself as sufficient proof of success."""
+    Fast-verifies deterministic structural transitions (window title change, UIA disappearance, or localized non-video
+    UI control state change when opted in) before falling back to cloud Vision verification."""
     before_title = before_meta.get("active_window") or ""
     after_title = after_meta.get("active_window") or ""
     title_changed = bool(before_title and after_title and before_title != after_title)
@@ -628,6 +638,36 @@ def verify_action_result(
                 uia_disappeared = True
         except Exception:
             pass
+
+    # Fast deterministic verification: avoid a 3-4s double-image cloud Vision call when UI state transition is already clear
+    if title_changed or uia_disappeared:
+        what = f"Active window changed from '{before_title}' to '{after_title}'" if title_changed else f"UI element '{target_label}' activated and closed"
+        return {
+            "verified": True,
+            "unverified": False,
+            "what_changed": what,
+            "reason": "Verified via deterministic window/UIA state transition.",
+            "visual_diff": diff_info,
+            "title_changed": title_changed,
+        }
+
+    if allow_fast_local_verify:
+        local_r = float(diff_info.get("local_changed_ratio", 0.0) or 0.0)
+        global_r = float(diff_info.get("global_changed_ratio", 0.0) or 0.0)
+        if local_r >= 0.03 and (local_r >= global_r * 1.5 or global_r >= 0.04):
+            what = (
+                "Page/view updated after click."
+                if global_r >= 0.04
+                else f"Clicked control '{target_label or 'target'}' visibly updated."
+            )
+            return {
+                "verified": True,
+                "unverified": False,
+                "what_changed": what,
+                "reason": "Verified via fast local UI state change.",
+                "visual_diff": diff_info,
+                "title_changed": title_changed,
+            }
 
     sys_inst = (
         "You are Nova's action verification engine. Compare the BEFORE screenshot and the AFTER screenshot "
@@ -690,15 +730,15 @@ def verify_action_result(
 def _wait_for_screen_change(
     before_meta: Dict[str, Any],
     coords: Optional[Tuple[int, int]],
-    timeout: float = 2.4,
-    interval: float = 0.35,
+    timeout: float = 1.2,
+    interval: float = 0.12,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Poll fresh screenshots until the screen visibly changes (or timeout). Returns (after_meta, diff)."""
     deadline = time.monotonic() + timeout
     after_meta, diff = before_meta, {"changed": False}
     while True:
         time.sleep(interval)
-        after_meta = capture_screen_with_metadata(max_dimension=1600, quality=85)
+        after_meta = capture_screen_with_metadata(max_dimension=1280, quality=72)
         diff = compute_visual_change(before_meta["bytes"], after_meta["bytes"], focus_point=coords, meta=after_meta)
         if diff.get("changed") or time.monotonic() >= deadline:
             return after_meta, diff
@@ -876,8 +916,8 @@ def click_element(label: str, button: str = "left", clicks: int = 1) -> Dict[str
             "coordinates": (cx, cy),
         }
 
-    # Step 1: SEE SCREEN
-    before_meta = capture_screen_with_metadata(max_dimension=1600, quality=85)
+    # Step 1: SEE SCREEN (1280px/q72 is ~55% smaller and faster for click locating/verifying)
+    before_meta = capture_screen_with_metadata(max_dimension=1280, quality=72)
     before_title = before_meta.get("active_window") or get_active_window_title()
     prefer_vision = _is_browser_media_target(label, before_title)
 
@@ -888,15 +928,15 @@ def click_element(label: str, button: str = "left", clicks: int = 1) -> Dict[str
     last_unverified = False
 
     for attempt in range(2):
-        current_meta = before_meta if attempt == 0 else capture_screen_with_metadata(max_dimension=1600, quality=85)
+        current_meta = before_meta if attempt == 0 else capture_screen_with_metadata(max_dimension=1280, quality=72)
 
         # If looking for YouTube/video controls on retry, gently hover near bottom-center of screen to reveal auto-hidden controls
         if attempt == 1 and prefer_vision:
             sw, sh = current_meta["screen_width"], current_meta["screen_height"]
             try:
-                pyautogui.moveTo(int(sw * 0.5), int(sh * 0.6), duration=0.15)
-                time.sleep(0.35)
-                current_meta = capture_screen_with_metadata(max_dimension=1600, quality=85)
+                pyautogui.moveTo(int(sw * 0.5), int(sh * 0.6), duration=0.06)
+                time.sleep(0.20)
+                current_meta = capture_screen_with_metadata(max_dimension=1280, quality=72)
             except Exception:
                 pass
 
@@ -956,8 +996,8 @@ def click_element(label: str, button: str = "left", clicks: int = 1) -> Dict[str
         except Exception as e:
             return {"ok": False, "verified": False, "message": f"Failed to click '{label}': {e}"}
 
-        # Step 5: VERIFY RESULT (wait for the UI to react before judging)
-        after_meta, diff_now = _wait_for_screen_change(current_meta, (cx, cy), timeout=2.0)
+        # Step 5: VERIFY RESULT (poll every 0.12s up to 1.2s; fast-verify locally for non-video controls)
+        after_meta, diff_now = _wait_for_screen_change(current_meta, (cx, cy), timeout=1.2, interval=0.12)
         last_diff_changed = bool(float(diff_now.get("local_changed_ratio", 0.0) or 0.0) >= 0.02 or diff_now.get("changed"))
         ver = verify_action_result(
             current_meta,
@@ -966,6 +1006,7 @@ def click_element(label: str, button: str = "left", clicks: int = 1) -> Dict[str
             (cx, cy),
             target_label=label,
             uia_existed_before=uia_found,
+            allow_fast_local_verify=not prefer_vision,
         )
         if ver["verified"]:
             act_word = "Double-clicked" if num_clicks == 2 else "Clicked"

@@ -23,7 +23,7 @@ ROOT = (
 load_dotenv(Path(os.environ.get("APPDATA") or Path.home()) / "PC_Complete_Assistant" / ".env", override=False)
 load_dotenv(ROOT / ".env", override=False)
 API_KEY = os.getenv("GEMINI_API_KEY")
-VISION_MODEL = os.getenv("VISION_MODEL", "gemini-3.5-flash")
+VISION_MODEL = os.getenv("VISION_MODEL", "gemini-2.5-flash")
 
 _client = None
 _working_vision_model = None
