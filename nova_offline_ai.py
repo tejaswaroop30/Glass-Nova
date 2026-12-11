@@ -413,8 +413,11 @@ class OllamaClient:
             try:
                 return _invoke(force_cpu=self.cpu_only)
             except Exception as exc:
-                # Automatic CPU fallback if GPU VRAM allocation fails (skip retrying on timeouts/connection errors)
-                is_net_or_timeout = isinstance(exc, (TimeoutError, urllib.error.URLError))
+                # Automatic CPU fallback if GPU VRAM allocation fails (HTTP 500 is an HTTPError subclass of URLError;
+                # skip retrying only on actual timeouts or connection/transport URLErrors)
+                is_net_or_timeout = isinstance(exc, TimeoutError) or (
+                    isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError)
+                )
                 if cpu_fallback and not self.cpu_only and not is_net_or_timeout:
                     try:
                         out = _invoke(force_cpu=True)

@@ -825,6 +825,91 @@ class ComprehensiveSecurityHardeningTests(unittest.TestCase):
             nova_productivity.try_handle_productivity_command("draft email subject Project Apollo Update")
             m_mail.assert_called_once_with(subject="Project Apollo Update")
 
+    def test_deep_audit_critical_and_high_fixes(self):
+        import urllib.error
+        import nova_local_knowledge as nlk
+        import screen_agent
+        import nova_offline_ai as noai
+        import nova_copilot
+        import nova_clipboard_ai
+        import nova_audio
+        from nova.audio import sensitivity as audio_sens
+        from nova_action_router import ApprovedActionBroker
+        import pc_assistant as pa
+
+        # C2: LocalKnowledgeStore auto-reloads when index file changes across processes
+        with tempfile.TemporaryDirectory() as td:
+            idx_path = Path(td) / "kb.json"
+            docs_dir = Path(td) / "notes"
+            docs_dir.mkdir()
+            (docs_dir / "hello.txt").write_text("Glass Nova cross-process knowledge sync works cleanly.", encoding="utf-8")
+            store_ui = nlk.LocalKnowledgeStore(index_file=idx_path)
+            store_bg = nlk.LocalKnowledgeStore(index_file=idx_path)
+            self.assertEqual(store_bg.list_folders(), [])
+            res_add = store_ui.add_folder(str(docs_dir))
+            self.assertTrue(res_add["ok"])
+            self.assertEqual(len(store_bg.list_folders()), 1)
+
+        # C3: Offline mode blocks query_vision_json and analyze_region_bytes from calling Gemini Cloud
+        try:
+            screen_agent.set_offline_mode(True)
+            with patch.object(screen_agent, "get_client") as m_gc:
+                self.assertIsNone(screen_agent.query_vision_json([], "sys"))
+                m_gc.assert_not_called()
+        finally:
+            screen_agent.set_offline_mode(False)
+
+        # H2: Ollama HTTP 500 (HTTPError subclass of URLError) triggers CPU fallback instead of aborting
+        client = noai.OllamaClient(base_url="http://127.0.0.1:11434")
+        calls = []
+        def _fake_req(path, payload=None, timeout=45.0):
+            calls.append(payload)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError("http://127.0.0.1:11434/api/chat", 500, "CUDA OOM", {}, None)
+            return {"message": {"content": "Recovered on CPU"}}
+        with patch.object(client, "select_best_model", return_value="qwen2.5:3b"), \
+             patch.object(client, "_http_json", side_effect=_fake_req):
+            out = client.chat([{"role": "user", "content": "hi"}])
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["cpu_mode"])
+        self.assertEqual(len(calls), 2)
+
+        # H3: Error Doctor prompt references registered look_at_screen tool
+        prompt = nova_copilot.build_error_doctor_prompt("VS Code")
+        self.assertIn("look_at_screen", prompt)
+        self.assertNotIn("inspect_screen", prompt)
+
+        # H4: Smart Clipboard AI redacts passwords, Bearer tokens, AWS/Slack keys
+        scrubbed, changed = nova_clipboard_ai.redact_clipboard_secrets(
+            "password=supersecret Bearer tok12345 AKIAIOSFODNN7EXAMPLE"
+        )
+        self.assertTrue(changed)
+        self.assertNotIn("supersecret", scrubbed)
+        self.assertNotIn("AKIAIOSFODNN7EXAMPLE", scrubbed)
+
+        # H5: set_mic_sensitivity syncs nova_audio.MIC_NOISE_GATE_RMS immediately
+        audio_sens.set_mic_sensitivity(sensitivity=90)
+        self.assertEqual(nova_audio.MIC_NOISE_GATE_RMS, audio_sens.MIC_NOISE_GATE_RMS)
+
+        # H6: ApprovedActionBroker prefixes human-readable offline descriptions with "Execute "
+        seen_descs = []
+        broker = ApprovedActionBroker(
+            approval=lambda _a: True,
+            permission_checker=lambda _cat, d: (seen_descs.append(d) or True),
+        )
+        broker.register("take_screenshot", lambda: {"ok": True, "verified": True})
+        broker.execute({"action": "take_screenshot", "arguments": {}, "description": "Take a screenshot"})
+        self.assertTrue(seen_descs and seen_descs[0].startswith("Execute "))
+
+        # H7: hand_gesture_control("resume") checks media_access when stopped
+        permissions.revoke_all()
+        with patch.object(pa.gesture_manager, "resume") as m_res, \
+             patch.object(type(pa.gesture_manager), "is_running", new_callable=lambda: property(lambda _s: False)):
+            r_res = pa.hand_gesture_control(action="resume")
+        self.assertFalse(r_res["ok"])
+        self.assertTrue(r_res.get("permission_denied"))
+        m_res.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

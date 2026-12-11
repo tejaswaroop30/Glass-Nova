@@ -132,7 +132,7 @@ def build_error_doctor_prompt(window_title: str = "") -> str:
     ctx_line = f"Active window: {window_title}\n" if window_title else ""
     return (
         f"{ctx_line}"
-        "Please look at my screen right now using inspect_screen.\n"
+        "Please look at my screen right now using look_at_screen.\n"
         "You are Glass Nova's 1-Click Screen Error Doctor.\n"
         "Check my current screen for any error message, crash dialog, red traceback, failed command, or warning.\n"
         "Reply concisely in this exact format:\n"

@@ -61,12 +61,22 @@ class MediaDucker:
         if t and t.is_alive() and threading.current_thread() is not t:
             t.join(timeout=2.0)
         if self._originals:
+            com_init = False
             try:
                 import comtypes
                 comtypes.CoInitializeEx(0)
+                com_init = True
             except Exception:
                 pass
-            self._restore_all()
+            try:
+                self._restore_all()
+            finally:
+                if com_init:
+                    try:
+                        import comtypes
+                        comtypes.CoUninitialize()
+                    except Exception:
+                        pass
 
     def set_listening(self, active: bool):
         """Notify ducker whether Nova's microphone is actively listening."""
@@ -108,21 +118,31 @@ class MediaDucker:
             return None
 
     def _run(self):
+        com_init = False
         try:
             import comtypes
             comtypes.CoInitializeEx(0)
+            com_init = True
         except Exception:
             pass
-        while not self._stop.is_set():
-            try:
-                factor = self._target_factor()
-                if factor is not None:
-                    self._apply_factor(factor)
-                elif self._applied:
-                    self._restore_all()
-            except Exception:
-                pass
-            self._stop.wait(0.22)
+        try:
+            while not self._stop.is_set():
+                try:
+                    factor = self._target_factor()
+                    if factor is not None:
+                        self._apply_factor(factor)
+                    elif self._applied:
+                        self._restore_all()
+                except Exception:
+                    pass
+                self._stop.wait(0.22)
+        finally:
+            if com_init:
+                try:
+                    import comtypes
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
         self._restore_all()
 
     def _sessions(self):

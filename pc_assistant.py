@@ -516,6 +516,12 @@ def hand_gesture_control(action: str = "start", show_preview: bool = True):
     elif act == "pause":
         return gesture_manager.pause()
     elif act in ("resume", "unpause", "continue"):
+        if not gesture_manager.is_running:
+            if not permissions.request_permission("media_access", "Access webcam for Hand Gesture Mouse Control"):
+                return {"ok": False, "verified": False, "permission_denied": True, "message": "Webcam (media_access) permission was denied."}
+            if not permissions.request_permission("mouse_keyboard", "Control mouse cursor via hand gestures"):
+                return {"ok": False, "verified": False, "permission_denied": True, "message": "Mouse & keyboard permission was denied."}
+            emit("perm_sync", active=permissions.get_status())
         return gesture_manager.resume()
     elif act == "toggle":
         if gesture_manager.is_running:

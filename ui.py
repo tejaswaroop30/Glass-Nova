@@ -141,8 +141,14 @@ class Nova(QMainWindow):
             self.bot_kind = 'mechanical'; self.settings.setValue('bot_kind', self.bot_kind)
             self.orb = self._make_bot('mechanical')
         self.show_companion = str(self.settings.value('show_companion', 'true')).strip().lower() != 'false'
-        if not self.show_companion and self.orb is not None:
-            self.orb.hide()
+        if self.orb is not None:
+            if self.show_companion:
+                if hasattr(self.orb, 'show_bot'):
+                    self.orb.show_bot()
+                else:
+                    self.orb.show()
+            else:
+                self.orb.hide()
         self.companion_bridge = CompanionBridge(
             show_companion=self._show_companion_only,
             hide_companion=self._hide_companion_only,
@@ -423,12 +429,30 @@ class Nova(QMainWindow):
                 self.voice_state.text_mode_locked = True
                 self.voice_state.spoken_replies = False
                 self.voice_state.mic_listening = False
+            if getattr(self, 'wake_listener', None) is not None:
+                try:
+                    self.wake_listener.pause()
+                except Exception:
+                    pass
+            if hasattr(self, '_update_wake_badge'):
+                self._update_wake_badge(paused=True)
+            if self.backend_running():
+                self.send_cmd(cmd='voice_control', control='text_mode')
         else:
             self.voice_output = True
             self.settings.setValue('voice_output', 'true')
             if hasattr(self, 'voice_state'):
                 self.voice_state.text_mode_locked = False
                 self.voice_state.spoken_replies = True
+            if self.wake_enabled and not self.mic_on and not self.mic_starting and getattr(self, 'wake_listener', None) is not None:
+                try:
+                    self.wake_listener.resume()
+                except Exception:
+                    pass
+                if hasattr(self, '_update_wake_badge'):
+                    self._update_wake_badge(paused=False)
+            if self.backend_running():
+                self.send_cmd(cmd='voice_output', on=True)
         if hasattr(self, '_voice_out_text'):
             self._voice_out_text()
 
@@ -1913,11 +1937,7 @@ class Nova(QMainWindow):
         if not folder:
             return
         res = knowledge_store.add_folder(folder)
-        if res.get('ok'):
-            idx_res = knowledge_store.index_folder(folder)
-            msg = idx_res.get('message') or res.get('message', 'Folder added.')
-        else:
-            msg = res.get('message', 'Could not add folder.')
+        msg = res.get('message', 'Folder added.' if res.get('ok') else 'Could not add folder.')
         self._refresh_offline_settings(probe_ollama=False)
         if hasattr(self, 'offline_settings_lbl'):
             self.offline_settings_lbl.setText(msg)
@@ -1939,13 +1959,9 @@ class Nova(QMainWindow):
             if hasattr(self, 'offline_settings_lbl'):
                 self.offline_settings_lbl.setText('No opt-in folders configured yet. Click "+ Add Folder…" first.')
             return
-        indexed = 0
-        for f in folders:
-            r = knowledge_store.index_folder(f)
-            if r.get('ok'):
-                indexed += 1
+        res = knowledge_store.reindex()
         if hasattr(self, 'offline_settings_lbl'):
-            self.offline_settings_lbl.setText(f'Re-indexed {indexed}/{len(folders)} local knowledge folder(s).')
+            self.offline_settings_lbl.setText(res.get('message', f'Re-indexed {len(folders)} local knowledge folder(s).'))
 
     def _update_startup_btn_text(self):
         active = is_run_at_startup()
@@ -2211,6 +2227,9 @@ class Nova(QMainWindow):
         try:
             from PySide6.QtCore import QProcessEnvironment
             env = QProcessEnvironment.systemEnvironment()
+            env.insert('PYTHONIOENCODING', 'utf-8')
+            env.insert('PYTHONUTF8', '1')
+            env.insert('PYTHONUNBUFFERED', '1')
             env.insert('NOVA_AI_MODE', str(getattr(self, 'ai_mode', 'hybrid') or 'hybrid'))
             self.process.setProcessEnvironment(env)
         except Exception:
@@ -2804,6 +2823,11 @@ class Nova(QMainWindow):
             return
         self.ai_mode = clean
         self.settings.setValue('ai_mode', clean)
+        try:
+            import screen_agent
+            screen_agent.set_offline_mode(clean == 'offline')
+        except Exception:
+            pass
         if clean == 'offline':
             self.ai_provider = 'Local'
         elif clean == 'online':

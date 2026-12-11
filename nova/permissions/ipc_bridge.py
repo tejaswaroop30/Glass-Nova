@@ -130,6 +130,19 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
                 emit_fn("perm_timeout", id=req_id)
         return
 
+    if not _perm_voice_wait_lock.acquire(blocking=False):
+        if not ev.wait(timeout=timeout):
+            if emit_fn:
+                emit_fn("perm_timeout", id=req_id)
+        return
+    try:
+        _wait_for_perm_with_voice_locked(req_id, category, ev, timeout, mic_stream_state, emit_fn)
+    finally:
+        _perm_voice_wait_lock.release()
+
+
+def _wait_for_perm_with_voice_locked(req_id: str, category: str, ev: threading.Event, timeout: float,
+                                     mic_stream_state: Dict, emit_fn: Callable):
     model = get_vosk_model()
     recognizer = None
     if model is not None:

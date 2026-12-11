@@ -304,6 +304,9 @@ def analyze_document(path: Optional[str] = None,
         answer = ""
         engine = "gemini"
         try:
+            from screen_agent import is_offline_mode
+            if is_offline_mode():
+                raise RuntimeError("Offline Local Mode is active.")
             client = get_client()
             text_part = types.Part.from_text(text=prompt)
             parts_with_pdf = None

@@ -285,7 +285,13 @@ class ApprovedActionBroker:
                 )
             )
             if perm_cat and not skip_pre_perm:
-                desc = str(action.get("description") or f"Execute {name}")
+                raw_desc = str(action.get("description") or "").strip()
+                if not raw_desc:
+                    desc = f"Execute {name}"
+                elif raw_desc.startswith(("Execute ", "Workflow step:")):
+                    desc = raw_desc
+                else:
+                    desc = f"Execute {name}: {raw_desc}"
                 if not self.permission_checker(perm_cat, desc):
                     return {
                         "ok": False,

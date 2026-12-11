@@ -73,22 +73,23 @@ def _is_skip_ad_label(label: str) -> bool:
 # Accessible names YouTube uses for its skip button (it changes between versions).
 _SKIP_AD_NAMES = ("Skip", "Skip Ad", "Skip Ads", "Skip ad", "Skip ads", "Skip Ad(s)", "Skip ad(s)")
 
+import threading as _threading
+
 _UIA_MODULE = None
+_UIA_COM_TLS = _threading.local()
 
 
 def _get_uia():
-    """Create a working IUIAutomation client in the current thread.
-
-    The previous code used a mistyped CLSID ({...-4701-...} instead of {...-4201-...}),
-    so Windows UIAutomation silently NEVER worked and every click fell back to vision guesses.
-    """
+    """Create a working IUIAutomation client in the current thread (initializes COM at most once per thread)."""
     global _UIA_MODULE
     import comtypes
     import comtypes.client
-    try:
-        comtypes.CoInitialize()
-    except Exception:
-        pass
+    if not getattr(_UIA_COM_TLS, "initialized", False):
+        try:
+            comtypes.CoInitialize()
+        except Exception:
+            pass
+        _UIA_COM_TLS.initialized = True
     if _UIA_MODULE is None:
         _UIA_MODULE = comtypes.client.GetModule("UIAutomationCore.dll")
     m = _UIA_MODULE
@@ -654,10 +655,10 @@ def verify_action_result(
     if allow_fast_local_verify:
         local_r = float(diff_info.get("local_changed_ratio", 0.0) or 0.0)
         global_r = float(diff_info.get("global_changed_ratio", 0.0) or 0.0)
-        if local_r >= 0.03 and (local_r >= global_r * 1.5 or global_r >= 0.04):
+        if local_r >= 0.06 and (local_r >= global_r * 1.5 or global_r >= 0.05):
             what = (
                 "Page/view updated after click."
-                if global_r >= 0.04
+                if global_r >= 0.05
                 else f"Clicked control '{target_label or 'target'}' visibly updated."
             )
             return {
@@ -804,7 +805,7 @@ def skip_youtube_ad() -> Dict[str, Any]:
     def _skip_button_present() -> bool:
         return bool(browsers and uia_find_and_invoke(_SKIP_AD_NAMES, browsers, invoke=False).get("found"))
 
-    before_meta = capture_screen_with_metadata(max_dimension=1600, quality=85)
+    before_meta = capture_screen_with_metadata(max_dimension=1280, quality=72)
 
     # 1) UIAutomation: find accessible "Skip"/"Skip Ad"/"Skip Ads" button, invoke AND physically tap it.
     res = uia_find_and_invoke(_SKIP_AD_NAMES, browsers, invoke=True) if browsers else {"found": False}
@@ -902,7 +903,7 @@ def click_element(label: str, button: str = "left", clicks: int = 1) -> Dict[str
 
     lbl_clean = (label or "").strip().lower()
     if lbl_clean in ("", "cursor", "cursor position", "the cursor position", "current position", "mouse position", "here", "pointer"):
-        before_meta = capture_screen_with_metadata(max_dimension=1600, quality=85)
+        before_meta = capture_screen_with_metadata(max_dimension=1280, quality=72)
         cx, cy = pyautogui.position()
         _physical_click(cx, cy, button=btn, clicks=num_clicks)
         time.sleep(0.35)

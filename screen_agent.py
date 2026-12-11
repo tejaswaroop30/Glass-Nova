@@ -128,6 +128,13 @@ def get_screen_metrics(prefer_active_monitor: bool = False) -> Dict[str, Any]:
                         ("rcWork", wintypes.RECT),
                         ("dwFlags", wintypes.DWORD),
                     ]
+                user32.GetForegroundWindow.restype = wintypes.HWND
+                user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+                user32.MonitorFromWindow.restype = wintypes.HMONITOR
+                user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+                user32.MonitorFromPoint.restype = wintypes.HMONITOR
+                user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+                user32.GetMonitorInfoW.restype = wintypes.BOOL
                 hwnd = user32.GetForegroundWindow()
                 # MONITOR_DEFAULTTONEAREST = 2
                 hmon = user32.MonitorFromWindow(hwnd, 2) if hwnd else 0
@@ -584,6 +591,16 @@ def analyze_region_bytes(
         "Provide clear, concise visual guidance about this selected region only. "
         "Do not reveal or transcribe passwords, tokens, or payment secrets."
     )
+    if is_offline_mode():
+        from nova_offline_ai import OllamaClient
+        local_res = OllamaClient().analyze_image_local(
+            image_bytes=image_bytes,
+            question=f"{prompt}\nFocused window: {active_window}",
+            require_screen_permission=False,
+        )
+        if local_res.get("ok") and local_res.get("message"):
+            return str(local_res["message"])
+        raise RuntimeError(str(local_res.get("message") or "Offline vision unavailable (start Ollama with a vision model like moondream)."))
     try:
         client = get_client()
         return generate_screen_vision(client, image_bytes, prompt, active_window)
@@ -691,6 +708,8 @@ def query_vision_json(
     max_output_tokens: int = 450,
 ) -> Optional[Dict[str, Any]]:
     """Run a Gemini Vision request expecting a JSON object response and parse it safely."""
+    if is_offline_mode():
+        return None
     import json, re
     client = get_client()
     models = get_vision_models()

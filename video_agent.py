@@ -100,6 +100,9 @@ def analyze_video(query: str = "Explain what the teacher or video is explaining.
         answer = ""
         engine = "gemini"
         try:
+            from screen_agent import is_offline_mode
+            if is_offline_mode():
+                raise RuntimeError("Offline Local Mode is active.")
             client = get_client()
             parts = [types.Part.from_bytes(data=fb, mime_type="image/jpeg") for fb in captured_frames]
             parts.append(types.Part.from_text(text=user_prompt))

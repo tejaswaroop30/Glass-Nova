@@ -131,12 +131,25 @@ class LocalKnowledgeStore:
     def __init__(self, index_file: Optional[Path] = None):
         self.index_file = Path(index_file) if index_file else _KNOWLEDGE_FILE
         self._lock = threading.RLock()
+        self._last_mtime_ns: int = -1
         self.state = self._load()
 
     def _empty(self) -> Dict[str, Any]:
         return {"version": 1, "folders": [], "chunks": []}
 
+    def _current_mtime_ns(self) -> int:
+        try:
+            return int(self.index_file.stat().st_mtime_ns) if self.index_file.is_file() else 0
+        except OSError:
+            return 0
+
+    def _sync_from_disk_locked(self) -> None:
+        mtime = self._current_mtime_ns()
+        if mtime != self._last_mtime_ns:
+            self.state = self._load()
+
     def _load(self) -> Dict[str, Any]:
+        self._last_mtime_ns = self._current_mtime_ns()
         if not self.index_file.is_file():
             return self._empty()
         try:
@@ -151,9 +164,11 @@ class LocalKnowledgeStore:
     def _save(self) -> None:
         from nova_dpapi import dump_protected_json
         dump_protected_json(self.index_file, self.state, indent=2)
+        self._last_mtime_ns = self._current_mtime_ns()
 
     def list_folders(self) -> List[str]:
         with self._lock:
+            self._sync_from_disk_locked()
             return list(self.state["folders"])
 
     def add_folder(self, folder_path: str) -> Dict[str, Any]:
@@ -164,6 +179,7 @@ class LocalKnowledgeStore:
         if forbidden_reason:
             return _err(forbidden_reason)
         with self._lock:
+            self._sync_from_disk_locked()
             p_str = str(p)
             if p_str not in self.state["folders"]:
                 self.state["folders"].append(p_str)
@@ -234,6 +250,7 @@ class LocalKnowledgeStore:
 
     def reindex(self) -> Dict[str, Any]:
         with self._lock:
+            self._sync_from_disk_locked()
             total = 0
             valid_folders = []
             self.state["chunks"] = []
@@ -254,6 +271,7 @@ class LocalKnowledgeStore:
         if not q_tokens:
             return []
         with self._lock:
+            self._sync_from_disk_locked()
             chunks = list(self.state["chunks"])
         if not chunks:
             return []

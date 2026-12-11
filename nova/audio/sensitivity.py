@@ -87,6 +87,15 @@ def set_mic_sensitivity(sensitivity: int = None, auto_nearest: bool = None, cali
         MIC_NOISE_GATE_RMS = round(target_gate, 1)
         MicStreamState["sensitivity"] = _gate_rms_to_sensitivity(MIC_NOISE_GATE_RMS)
 
+    # Keep nova_audio facade in sync so pc_assistant reads the live noise gate immediately
+    try:
+        import sys as _sys
+        _na = _sys.modules.get("nova_audio")
+        if _na is not None:
+            _na.MIC_NOISE_GATE_RMS = MIC_NOISE_GATE_RMS
+    except Exception:
+        pass
+
     cur_sens = int(MicStreamState.get("sensitivity", 68))
     cur_auto = bool(MicStreamState.get("auto_nearest", False))
     mode_str = " (AUTO NEAREST enabled)" if cur_auto else ""

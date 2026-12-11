@@ -54,7 +54,7 @@ class PreparedClipboard:
 
 
 def redact_clipboard_secrets(text: str) -> tuple[str, bool]:
-    """Scrub common API-key/token patterns so secrets are never sent accidentally."""
+    """Scrub common API-key/token/password/PEM patterns so secrets are never sent accidentally."""
     out = str(text or "")
     changed = False
     for pat in _SECRET_PATTERNS:
@@ -62,6 +62,14 @@ def redact_clipboard_secrets(text: str) -> tuple[str, bool]:
         if count:
             out = new_out
             changed = True
+    try:
+        from permissions import redact_sensitive_text
+        broad = redact_sensitive_text(out)
+        if broad != out:
+            out = broad
+            changed = True
+    except Exception:
+        pass
     return out, changed
 
 
