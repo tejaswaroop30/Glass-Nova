@@ -754,7 +754,7 @@
             </div>
 
             <div class="disclosure-box">
-              <strong>Honest Privacy Disclosure:</strong> In Online Mode, prompts, voice audio, and triggered screen captures are sent to the Google Gemini API. Local memories, tasks, permission audit logs, workflows, Ollama preferences, and knowledge indexes are encrypted at rest with Windows DPAPI (<code>CryptProtectData</code>) scoped to your Windows user account.
+              <strong>Honest Privacy Disclosure:</strong> In Online Mode, prompts, voice audio, and triggered screen captures are sent to the Google Gemini API. Local chat history, memories, tasks, permission audit logs, workflows, Ollama preferences, and knowledge indexes are encrypted at rest with Windows DPAPI (<code>CryptProtectData</code>) scoped to your Windows user account, with automatic secret redaction (Google, OpenAI, GitHub, AWS, Slack tokens &amp; private keys) across chat, attachments, workflows, and logs, plus a hardened AST Python sandbox, strict app/folder allowlists, and SSRF-protected calendar fetching.
             </div>
           </div>
 
@@ -800,7 +800,7 @@
           <article class="editorial-panel reveal">
             <h3>Current Status &amp; Limitations</h3>
             <ul class="check-list" style="margin-top:14px;">
-              <li><strong>Published Beta Release (<code>v2.0.0-beta</code>):</strong> Distributed as a Windows Source + One-Click Launcher ZIP (<code>48.50 MB</code>) using official signed Python (avoiding Windows 11 Smart App Control blocks on unsigned <code>.exe</code> files), with a SHA-256 verified 1-click in-app updater and automatic rollback on failure.</li>
+              <li><strong>Published Beta Release (<code>v2.0.0-beta</code>):</strong> Distributed as a Windows Source + One-Click Launcher ZIP (<code>48.52 MB</code>) using official signed Python (avoiding Windows 11 Smart App Control blocks on unsigned <code>.exe</code> files), with a SHA-256 verified 1-click in-app updater, automatic rollback on failure, and <code>392</code> passing automated security &amp; regression tests.</li>
               <li><strong>Windows-Only:</strong> Relies on Windows UIAutomation, SAPI TTS, DPAPI encryption, and Win32 APIs.</li>
               <li><strong>Optional Local AI Hardware:</strong> Running Ollama models locally requires sufficient RAM/VRAM; CPU-only fallback is available in Settings.</li>
             </ul>
