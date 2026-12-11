@@ -136,6 +136,7 @@ class MediaDucker:
                 except Exception:
                     pass
                 self._stop.wait(0.22)
+            self._restore_all()
         finally:
             if com_init:
                 try:
@@ -143,7 +144,6 @@ class MediaDucker:
                     comtypes.CoUninitialize()
                 except Exception:
                     pass
-        self._restore_all()
 
     def _sessions(self):
         try:

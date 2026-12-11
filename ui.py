@@ -98,6 +98,11 @@ class Nova(QMainWindow):
         )
         saved_ai_mode = str(self.settings.value('ai_mode', 'hybrid')).strip().lower()
         self.ai_mode = saved_ai_mode if saved_ai_mode in ('offline', 'hybrid', 'online') else 'hybrid'
+        try:
+            import screen_agent
+            screen_agent.set_offline_mode(self.ai_mode == 'offline')
+        except Exception:
+            pass
         self.auto_start_mic = str(self.settings.value('auto_start_mic', 'false')).strip().lower() == 'true'
         saved_theme = str(self.settings.value('ui_theme', 'cyan')).strip().lower()
         self.theme_key = saved_theme if saved_theme in THEMES else 'cyan'
@@ -398,6 +403,11 @@ class Nova(QMainWindow):
         desired_mode = 'offline' if cfg.get('ai_mode') == 'offline' else 'hybrid'
         self.ai_mode = desired_mode
         self.settings.setValue('ai_mode', desired_mode)
+        try:
+            import screen_agent
+            screen_agent.set_offline_mode(desired_mode == 'offline')
+        except Exception:
+            pass
         if hasattr(self, 'mode_badge'):
             self.mode_badge.setText('🔒 Offline • Local' if desired_mode == 'offline' else '⚡ Hybrid • Ready')
         if self.backend_running():
@@ -731,7 +741,10 @@ class Nova(QMainWindow):
                 ics_url = load_calendar_ics_url()
                 cal_events, cal_err = ([], '')
                 if ics_url:
-                    cal_events, cal_err = fetch_ics_events_today(ics_url, timeout=5.0)
+                    if str(getattr(self, 'ai_mode', 'hybrid')).strip().lower() == 'offline':
+                        cal_err = 'Calendar refresh skipped in Offline Mode.'
+                    else:
+                        cal_events, cal_err = fetch_ics_events_today(ics_url, timeout=5.0)
                 briefing = build_daily_briefing(
                     tasks=tasks,
                     calendar_events=cal_events,
@@ -2405,6 +2418,11 @@ class Nova(QMainWindow):
                 self.ai_mode = str(ev.get('ai_mode', self.ai_mode))
                 self.ai_provider = str(ev.get('ai_provider', self.ai_provider))
                 self.voice_state.set_ai_backend(self.ai_mode, self.ai_provider)
+                try:
+                    import screen_agent
+                    screen_agent.set_offline_mode(self.ai_mode == 'offline')
+                except Exception:
+                    pass
             self._voice_out_text()
             self._sync_voice_control_ui()
         elif t == 'mic_level':
@@ -2666,6 +2684,8 @@ class Nova(QMainWindow):
         self._awaiting_reply = False
         self._refresh_chat_history_combo()
         self._render_chat()
+        if self.backend_running():
+            self.send_cmd(cmd='clear_context')
     def _render_chat(self):
         out = []
         q = getattr(self, '_chat_search_query', '').lower()

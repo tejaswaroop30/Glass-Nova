@@ -193,6 +193,7 @@ class LocalKnowledgeStore:
         p = _resolve_path(folder_path).resolve()
         p_str = str(p)
         with self._lock:
+            self._sync_from_disk_locked()
             if p_str not in self.state["folders"]:
                 return _err(f"Folder is not in the local knowledge index: {p_str}")
             self.state["folders"] = [f for f in self.state["folders"] if f != p_str]

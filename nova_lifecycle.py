@@ -97,11 +97,12 @@ class LifecycleManager:
                     else:
                         comp.started = True
                         comp.last_error = ""
-                if stop_now and comp.stop_fn is not None:
-                    try:
-                        comp.stop_fn()
-                    except Exception:
-                        pass
+                if stop_now:
+                    if comp.stop_fn is not None:
+                        try:
+                            comp.stop_fn()
+                        except Exception:
+                            pass
                     results[comp.name] = False
                 else:
                     results[comp.name] = True
