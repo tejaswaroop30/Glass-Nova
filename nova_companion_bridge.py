@@ -34,9 +34,21 @@ class CompanionBridge:
         self.hide() if cur else self.show()
 
     def on_wake_word(self) -> None:
-        """Connect to the existing WakeWordListener(on_detected=...)."""
-        self.show()
-        self._bring_forward()
+        """Connect to the existing WakeWordListener(on_detected=...).
+        Marshals GUI callbacks onto the Qt main thread when invoked from a worker/audio thread."""
+        def _run():
+            self.show()
+            self._bring_forward()
+
+        try:
+            from PySide6.QtCore import QCoreApplication, QThread, QTimer
+            app = QCoreApplication.instance()
+            if app is not None and QThread.currentThread() != app.thread():
+                QTimer.singleShot(0, app, _run)
+                return
+        except Exception:
+            pass
+        _run()
 
     def attach_wake_listener(self, listener) -> None:
         """Attach callbacks to an already-created WakeWordListener."""

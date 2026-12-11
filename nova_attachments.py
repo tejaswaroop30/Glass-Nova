@@ -109,6 +109,15 @@ def _load_image_jpeg_b64(path: Path) -> tuple[str, str]:
             return base64.b64encode(buf.getvalue()).decode("ascii"), "image/jpeg"
     except Exception:
         raw = path.read_bytes()
+        valid_magic = (
+            raw.startswith(b"\x89PNG\r\n\x1a\n")
+            or raw.startswith(b"\xff\xd8\xff")
+            or raw.startswith((b"GIF87a", b"GIF89a"))
+            or raw.startswith(b"BM")
+            or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")
+        )
+        if not valid_magic:
+            raise ValueError("File is not a valid image.")
         ext = path.suffix.lower().lstrip(".")
         mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext or 'png'}"
         return base64.b64encode(raw).decode("ascii"), mime

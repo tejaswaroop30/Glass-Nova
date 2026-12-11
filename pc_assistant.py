@@ -151,32 +151,11 @@ def _notify_cloudy_state(state: str):
 
 
 # ---- Step approval IPC bridge (for Workflow Replay & Action Broker) ----
-_pending_step_approvals = {}
-_pending_step_approvals_lock = threading.Lock()
-
-
-def _request_step_approval_from_ui(step_index: int, total_steps: int, action_name: str, arguments: dict, description: str) -> bool:
-    """Ask the user in the UI (or by voice) to approve a workflow replay or brokered action step."""
-    req_id = uuid.uuid4().hex[:8]
-    ev = threading.Event()
-    with _pending_step_approvals_lock:
-        _pending_step_approvals[req_id] = {"event": ev, "approved": False}
-    emit("state", v="waiting_approval")
-    emit(
-        "workflow_step_request",
-        id=req_id,
-        step=step_index,
-        total=total_steps,
-        action=action_name,
-        arguments=arguments,
-        description=description,
-    )
-    signaled = ev.wait(timeout=120.0)
-    with _pending_step_approvals_lock:
-        entry = _pending_step_approvals.pop(req_id, {})
-    if not signaled:
-        emit("workflow_step_closed", id=req_id)
-    return bool(entry.get("approved", False))
+from nova.workflows.ipc import (
+    _pending_step_approvals,
+    _pending_step_approvals_lock,
+)
+set_workflow_emit_callback(emit)
 
 
 # ---- Permission prompt callback bridge (UI IPC + Hands-Free Voice Approval) ----

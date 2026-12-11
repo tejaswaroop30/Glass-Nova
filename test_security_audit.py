@@ -770,6 +770,61 @@ class ComprehensiveSecurityHardeningTests(unittest.TestCase):
             name, _, _, _ = nova_updater._select_installer_asset(payload, "")
             self.assertEqual(name, "")
 
+    def test_batch4_remaining_audit_fixes(self):
+        import json
+        import pc_assistant as pa
+        from nova.workflows import ipc as wf_ipc
+        import nova_productivity
+        import nova_workspace
+        import nova_local_knowledge as nlk
+        from nova_attachments import prepare_attachment
+
+        # 1. H2: pc_assistant shares the exact _pending_step_approvals dict with nova.workflows.ipc
+        self.assertIs(pa._pending_step_approvals, wf_ipc._pending_step_approvals)
+        self.assertIs(pa._pending_step_approvals_lock, wf_ipc._pending_step_approvals_lock)
+
+        # 2. H9: Sandbox blocks/guards attribute AugAssign exponentiation DoS
+        res_aug = nlk.run_safe_python("class B:\n    pass\nb = B()\nb.x = 10\nb.x **= 999999")
+        self.assertFalse(res_aug["ok"])
+
+        # 3. H10: is_safe_ics_url rejects non-443 ports
+        self.assertTrue(nova_productivity.is_safe_ics_url("https://calendar.google.com/calendar/ical/test.ics"))
+        self.assertFalse(nova_productivity.is_safe_ics_url("https://calendar.google.com:8443/calendar/ical/test.ics"))
+
+        # 4. Medium: grant_by_voice(scope="once") sets once_grants_until instead of permanent session grant
+        permissions.revoke_all()
+        granted = permissions.grant_by_voice("screen", scope="once")
+        self.assertIn("screen_view", granted)
+        self.assertFalse(permissions.is_granted("screen_view"))
+        self.assertIn("screen_view", permissions.once_grants_until)
+        permissions.revoke_all()
+
+        # 5. Medium: prepare_attachment rejects corrupt/non-image bytes disguised as .png
+        with tempfile.TemporaryDirectory() as td:
+            fake_img = Path(td) / "corrupt.png"
+            fake_img.write_bytes(b"not a real png file at all")
+            att = prepare_attachment(fake_img)
+            self.assertFalse(att.ok)
+
+        # 6. Low: workspace_modes.json skips single malformed entry without losing valid modes
+        with tempfile.TemporaryDirectory() as td:
+            wm_path = Path(td) / "workspace_modes.json"
+            wm_path.write_text(json.dumps({
+                "broken": {"mode_id": "broken", "focus_minutes": "not_an_int"},
+                "custom": {"mode_id": "custom", "label": "My Custom", "focus_minutes": 25},
+            }), encoding="utf-8")
+            loaded = nova_workspace.load_workspace_modes(path=wm_path)
+            self.assertIn("custom", loaded)
+            self.assertNotIn("broken", loaded)
+
+        # 7. Low: try_handle_productivity_command preserves original casing for calendar/email titles
+        with patch.object(nova_productivity, "open_google_calendar_event", return_value=(True, "ok")) as m_cal:
+            nova_productivity.try_handle_productivity_command("create calendar event Q4 Roadmap Review")
+            m_cal.assert_called_once_with(title="Q4 Roadmap Review")
+        with patch.object(nova_productivity, "open_gmail_compose", return_value=(True, "ok")) as m_mail:
+            nova_productivity.try_handle_productivity_command("draft email subject Project Apollo Update")
+            m_mail.assert_called_once_with(subject="Project Apollo Update")
+
 
 if __name__ == "__main__":
     unittest.main()

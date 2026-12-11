@@ -886,6 +886,12 @@ class HandGestureManager:
                 return {"ok": False, "status": "stopping", "message": "Previous hand gesture session is still shutting down. Please try again in a moment."}
 
         with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return {
+                    "ok": True,
+                    "status": "running",
+                    "message": "Hand gesture mouse control is already running.",
+                }
             self._stop_event = threading.Event()
             self._paused = False
             self._show_preview = show_preview
@@ -905,10 +911,11 @@ class HandGestureManager:
         if self._last_error:
             return {"ok": False, "status": "error", "message": self._last_error}
         if not ready:
+            self._stop_event.set()
             return {
                 "ok": False,
-                "status": "starting",
-                "message": "Hand gesture initialization is still starting (camera/model took longer than 8s). Please try again shortly.",
+                "status": "timeout",
+                "message": "Hand gesture initialization timed out after 8s and was stopped. Please try again shortly.",
             }
         return {
             "ok": True,

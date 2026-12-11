@@ -236,12 +236,16 @@ class LocalKnowledgeStore:
         with self._lock:
             total = 0
             valid_folders = []
+            self.state["chunks"] = []
             for f_str in list(self.state["folders"]):
                 p = Path(f_str)
                 if p.is_dir():
                     valid_folders.append(f_str)
                     total += self._index_single_folder_locked(p)
             self.state["folders"] = valid_folders
+            if len(self.state["chunks"]) > _MAX_TOTAL_CHUNKS:
+                self.state["chunks"] = self.state["chunks"][-_MAX_TOTAL_CHUNKS:]
+                total = len(self.state["chunks"])
             self._save()
         return _ok(f"Re-indexed {len(valid_folders)} folder(s) ({total} chunks).", folders=valid_folders, chunks=total)
 
@@ -447,12 +451,12 @@ class _SafeMathTransformer(ast.NodeTransformer):
                 node,
             )
             return ast.copy_location(ast.Assign(targets=[node.target], value=call_node), node)
-        if helper is not None and isinstance(node.target, ast.Subscript):
+        if helper is not None and isinstance(node.target, (ast.Subscript, ast.Attribute)):
             import copy
-            load_sub = copy.deepcopy(node.target)
-            load_sub.ctx = ast.Load()
+            load_target = copy.deepcopy(node.target)
+            load_target.ctx = ast.Load()
             call_node = ast.copy_location(
-                ast.Call(func=ast.Name(id=helper, ctx=ast.Load()), args=[load_sub, node.value], keywords=[]),
+                ast.Call(func=ast.Name(id=helper, ctx=ast.Load()), args=[load_target, node.value], keywords=[]),
                 node,
             )
             return ast.copy_location(ast.Assign(targets=[node.target], value=call_node), node)

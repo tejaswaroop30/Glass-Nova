@@ -206,7 +206,12 @@ def close_browser_tab(target: str = "") -> Dict[str, Any]:
     time.sleep(0.38)
 
     import ctypes
+    from ctypes import wintypes
     user32 = ctypes.windll.user32
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
     win_still_alive = bool(user32.IsWindow(chosen_hwnd) and user32.IsWindowVisible(chosen_hwnd))
     title_after = _get_hwnd_title(chosen_hwnd) if win_still_alive else ""
     total_tabs_after = count_tabs(chosen_hwnd) if win_still_alive else 0

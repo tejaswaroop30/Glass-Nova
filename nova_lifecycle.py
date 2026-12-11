@@ -156,17 +156,23 @@ class SingleInstanceGuard:
             Path(os.environ.get("TEMP") or Path.home()) / "GlassNova"
         )
         self._lock_file = self._lock_dir / f"{app_id}.lock"
+        self._lock = threading.Lock()
         self._server = None
         self._acquired = False
         self._on_focus: Optional[Callable[[], None]] = None
 
     @property
     def is_primary(self) -> bool:
-        return self._acquired
+        with self._lock:
+            return self._acquired
 
     def acquire(self, on_focus_requested: Optional[Callable[[], None]] = None, use_qt_ipc: bool = True) -> bool:
         """Attempt to become the primary Glass Nova instance.
         Returns True if acquired, False if another live instance is already running."""
+        with self._lock:
+            return self._acquire_locked(on_focus_requested=on_focus_requested, use_qt_ipc=use_qt_ipc)
+
+    def _acquire_locked(self, on_focus_requested: Optional[Callable[[], None]] = None, use_qt_ipc: bool = True) -> bool:
         if self._acquired:
             return True
         self._on_focus = on_focus_requested
@@ -249,18 +255,19 @@ class SingleInstanceGuard:
 
     def release(self) -> None:
         """Release the single-instance lock cleanly on shutdown."""
-        if self._server is not None:
-            try:
-                self._server.close()
-            except Exception:
-                pass
-            self._server = None
-        if self._acquired:
-            try:
-                if self._lock_file.is_file():
-                    content = self._lock_file.read_text(encoding="utf-8").strip()
-                    if content == str(os.getpid()):
-                        self._lock_file.unlink(missing_ok=True)
-            except Exception:
-                pass
-        self._acquired = False
+        with self._lock:
+            if self._server is not None:
+                try:
+                    self._server.close()
+                except Exception:
+                    pass
+                self._server = None
+            if self._acquired:
+                try:
+                    if self._lock_file.is_file():
+                        content = self._lock_file.read_text(encoding="utf-8").strip()
+                        if content == str(os.getpid()):
+                            self._lock_file.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            self._acquired = False

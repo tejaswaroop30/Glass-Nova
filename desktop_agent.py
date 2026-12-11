@@ -127,8 +127,14 @@ def _top_target_windows(limit: int = 4) -> List[int]:
         import ctypes
         from ctypes import wintypes
         user32 = ctypes.windll.user32
+        user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
         user32.GetWindow.restype = wintypes.HWND
+        user32.GetTopWindow.argtypes = [wintypes.HWND]
         user32.GetTopWindow.restype = wintypes.HWND
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         own = _own_pids()
         h = user32.GetTopWindow(None)
         guard = 0
@@ -153,6 +159,7 @@ def _root_window_at(x: int, y: int) -> int:
         user32 = ctypes.windll.user32
         user32.WindowFromPoint.argtypes = [wintypes.POINT]
         user32.WindowFromPoint.restype = wintypes.HWND
+        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
         user32.GetAncestor.restype = wintypes.HWND
         h = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
         if h:
@@ -1360,8 +1367,13 @@ def type_text_into_ui(text: str, press_enter: bool = False) -> Dict[str, Any]:
 
         pasted = False
         if "\n" in s or len(s) > 40 or notepad_focused:
+            prev_clip = None
             try:
                 import tools
+                try:
+                    prev_clip = tools._clipboard_get_text()
+                except Exception:
+                    prev_clip = None
                 normalized_text = s.replace("\r\n", "\n").replace("\n", "\r\n")
                 tools._clipboard_set_text(normalized_text)
                 time.sleep(0.08)
@@ -1370,6 +1382,13 @@ def type_text_into_ui(text: str, press_enter: bool = False) -> Dict[str, Any]:
                 pasted = True
             except Exception:
                 pasted = False
+            finally:
+                if prev_clip is not None:
+                    try:
+                        import tools
+                        tools._clipboard_set_text(prev_clip)
+                    except Exception:
+                        pass
 
         if not pasted:
             pyautogui.write(s, interval=0.015)

@@ -272,6 +272,16 @@ def capture_screen_with_metadata(max_dimension: int = 1600, quality: int = 80, p
         gdi32.SelectObject.restype = wintypes.HGDIOBJ
         gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
         gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        gdi32.BitBlt.argtypes = [
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+        ]
+        gdi32.BitBlt.restype = wintypes.BOOL
+        gdi32.GetDIBits.argtypes = [
+            wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+        ]
+        gdi32.GetDIBits.restype = ctypes.c_int
 
         # Ensure the calling thread is attached to the interactive desktop station
         hdesk = None

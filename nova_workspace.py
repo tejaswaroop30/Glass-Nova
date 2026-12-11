@@ -102,26 +102,30 @@ def load_workspace_modes(path: Optional[Path] = None) -> Dict[str, WorkspaceMode
                 mid = str(item.get("mode_id") or k).strip().lower()
                 if not mid:
                     continue
-                modes[mid] = WorkspaceMode(
-                    mode_id=mid,
-                    label=str(item.get("label") or mid.title()),
-                    focus_minutes=max(0, min(180, int(item.get("focus_minutes", 0)))),
-                    theme_key=str(item.get("theme_key") or "").strip().lower(),
-                    apps=[str(a).strip().lower() for a in item.get("apps", []) if str(a).strip().lower() in _SAFE_APPS],
-                    urls=[str(u).strip() for u in item.get("urls", []) if _is_safe_http_url(str(u))],
-                    distractions=[str(d).strip().lower() for d in item.get("distractions", []) if str(d).strip()],
-                    description=str(item.get("description") or ""),
-                )
+                try:
+                    modes[mid] = WorkspaceMode(
+                        mode_id=mid,
+                        label=str(item.get("label") or mid.title()),
+                        focus_minutes=max(0, min(180, int(item.get("focus_minutes", 0)))),
+                        theme_key=str(item.get("theme_key") or "").strip().lower(),
+                        apps=[str(a).strip().lower() for a in (item.get("apps") or []) if str(a).strip().lower() in _SAFE_APPS],
+                        urls=[str(u).strip() for u in (item.get("urls") or []) if _is_safe_http_url(str(u))],
+                        distractions=[str(d).strip().lower() for d in (item.get("distractions") or []) if str(d).strip()],
+                        description=str(item.get("description") or ""),
+                    )
+                except (TypeError, ValueError):
+                    continue
     except Exception:
         pass
     return modes
 
 
 def save_workspace_modes(modes: Dict[str, WorkspaceMode], path: Optional[Path] = None) -> None:
+    import uuid
     p = path or get_workspace_modes_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     payload = {k: asdict(v) for k, v in modes.items()}
-    tmp = p.with_suffix(".tmp")
+    tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     tmp.replace(p)
 

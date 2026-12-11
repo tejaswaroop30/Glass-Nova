@@ -133,13 +133,15 @@ def prepare_clipboard_qimage_jpeg_b64(qimage) -> tuple[str, int, int]:
     if qimage is None or qimage.isNull():
         return "", 0, 0
     w, h = int(qimage.width()), int(qimage.height())
+    if w <= 0 or h <= 0 or (w * h) > 36_000_000:
+        return "", 0, 0
     from PySide6.QtCore import QBuffer, QIODevice
     qbuf = QBuffer()
     qbuf.open(QIODevice.WriteOnly)
     qimage.save(qbuf, "PNG")
     png_bytes = bytes(qbuf.data())
     qbuf.close()
-    if not png_bytes:
+    if not png_bytes or len(png_bytes) > 12 * 1024 * 1024:
         return "", 0, 0
     try:
         from PIL import Image
@@ -151,4 +153,11 @@ def prepare_clipboard_qimage_jpeg_b64(qimage) -> tuple[str, int, int]:
             img.save(out, format="JPEG", quality=85, optimize=True)
             return base64.b64encode(out.getvalue()).decode("ascii"), w, h
     except Exception:
-        return base64.b64encode(png_bytes).decode("ascii"), w, h
+        jbuf = QBuffer()
+        jbuf.open(QIODevice.WriteOnly)
+        ok_jpg = qimage.save(jbuf, "JPEG", 85)
+        jpg_bytes = bytes(jbuf.data())
+        jbuf.close()
+        if not ok_jpg or not jpg_bytes:
+            return "", 0, 0
+        return base64.b64encode(jpg_bytes).decode("ascii"), w, h

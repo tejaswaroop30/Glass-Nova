@@ -208,7 +208,10 @@ class PermissionManager:
         with self._lock:
             targets = [t for t in self._resolve_categories(category) if t not in ALWAYS_PROMPT_CATEGORIES]
             for t in targets:
-                self.session_grants[t] = True
+                if str(scope or "session").lower().strip() == "once":
+                    self.once_grants_until[t] = time.monotonic() + 30.0
+                else:
+                    self.session_grants[t] = True
                 granted.append(t)
             if granted:
                 label = "all_safe" if len(granted) == (len(CATEGORIES) - len(ALWAYS_PROMPT_CATEGORIES)) else ",".join(granted)

@@ -57,8 +57,9 @@ def save_calendar_ics_url(url: str, config_path: Path | None = None) -> tuple[bo
                     existing = {}
             except Exception:
                 existing = {}
+        import uuid
         existing["calendar_ics_url"] = clean
-        tmp = p.with_suffix(".json.tmp")
+        tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex}.tmp")
         tmp.write_text(json.dumps(existing, indent=2), encoding="utf-8")
         os.replace(tmp, p)
         return True, "Calendar link saved." if clean else "Calendar link cleared."
@@ -76,6 +77,8 @@ def is_safe_ics_url(url: str) -> bool:
     except Exception:
         return False
     if parsed.scheme.lower() != "https":
+        return False
+    if parsed.port not in (None, 443):
         return False
     host = (parsed.hostname or "").strip().lower()
     if not host or host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
@@ -269,7 +272,7 @@ def fetch_ics_events_today(ics_url: str, timeout: float = 5.0) -> tuple[list[dic
     if not _resolve_host_is_public(host):
         return [], "Blocked private/local calendar host."
     try:
-        from urllib.request import HTTPRedirectHandler, build_opener
+        from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
         class _SafeICSRedirectHandler(HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -280,7 +283,7 @@ def fetch_ics_events_today(ics_url: str, timeout: float = 5.0) -> tuple[list[dic
                     raise ValueError("Blocked redirect to private/local host.")
                 return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-        opener = build_opener(_SafeICSRedirectHandler)
+        opener = build_opener(ProxyHandler({}), _SafeICSRedirectHandler)
         req = Request(clean, headers={"User-Agent": "GlassNova/2.0.0-beta"})
         with opener.open(req, timeout=timeout) as resp:
             raw = resp.read(MAX_ICS_BYTES + 1)
@@ -433,7 +436,8 @@ def process_meeting_notes(raw_notes: str, title_hint: str = "") -> MeetingNotesR
 
 def try_handle_productivity_command(text: str, list_tasks_fn=None) -> str | None:
     """Deterministic handler for Daily Briefing, Google Calendar, and Gmail commands (Online & Offline)."""
-    raw_clean = re.sub(r"[?!.,]+$", "", str(text or "").strip().lower()).strip()
+    raw_orig = re.sub(r"[?!.,]+$", "", str(text or "").strip()).strip()
+    raw_clean = raw_orig.lower()
     if raw_clean in (
         "good morning", "good morning nova", "daily briefing", "morning briefing",
         "my briefing", "today's briefing", "todays briefing", "give me my daily briefing",
@@ -452,14 +456,19 @@ def try_handle_productivity_command(text: str, list_tasks_fn=None) -> str | None
 
     m_cal = re.match(
         r"^(?:add to (?:google )?calendar|schedule on (?:google )?calendar|create calendar event)\s+(.+)$",
-        raw_clean,
+        raw_orig,
+        flags=re.IGNORECASE,
     )
     if m_cal:
         ev_title = m_cal.group(1).strip()
         _ok, cal_msg = open_google_calendar_event(title=ev_title)
         return cal_msg
 
-    m_mail = re.match(r"^(?:draft|compose|open)\s+(?:a\s+)?(?:gmail|email)(?:\s+(?:about|subject)\s+(.+))?$", raw_clean)
+    m_mail = re.match(
+        r"^(?:draft|compose|open)\s+(?:a\s+)?(?:gmail|email)(?:\s+(?:about|subject)\s+(.+))?$",
+        raw_orig,
+        flags=re.IGNORECASE,
+    )
     if m_mail:
         subj = (m_mail.group(1) or "").strip()
         _ok, m_msg = open_gmail_compose(subject=subj)

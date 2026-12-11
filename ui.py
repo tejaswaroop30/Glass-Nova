@@ -1667,6 +1667,18 @@ class Nova(QMainWindow):
             pass
         if hasattr(self, 'lifecycle') and self.lifecycle:
             self.lifecycle.shutdown_all()
+        try:
+            self._stop_update_worker()
+            self._stop_download_worker()
+            for w in list(getattr(self, '_retired_workers', []) or []):
+                try:
+                    w.requestInterruption()
+                    if w.isRunning():
+                        w.wait(1500)
+                except Exception:
+                    pass
+        except Exception:
+            pass
         QApplication.quit()
 
     def _on_tray_activated(self, reason):

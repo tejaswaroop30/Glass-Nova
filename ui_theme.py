@@ -624,7 +624,11 @@ def apply_backdrop(win, frost):
             i = 0 if m else round(win.root.inset * d)
             rad = 0 if m else round(win.root.radius * 2 * d)
             rgn = gdi.CreateRoundRectRgn(i, i, int(win.width() * d) - i + 1, int(win.height() * d) - i + 1, rad, rad)
-        u32.SetWindowRgn(hwnd, rgn, True)
+        if rgn is not None and not u32.SetWindowRgn(hwnd, rgn, True):
+            gdi.DeleteObject.argtypes = [ctypes.c_void_p]
+            gdi.DeleteObject(rgn)
+        elif rgn is None:
+            u32.SetWindowRgn(hwnd, None, True)
         acc = ACCENT(4 if frost else 0, 2 if frost else 0, 0x99502810, 0)
         data = WCA(19, ctypes.cast(ctypes.pointer(acc), ctypes.c_void_p), ctypes.sizeof(acc))
         if not u32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data)):

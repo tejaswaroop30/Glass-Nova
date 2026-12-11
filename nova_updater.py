@@ -950,12 +950,20 @@ def apply_verified_source_zip_update(
         ui_script = str(target_root / "ui.py")
         relaunch_code = (
             "import ctypes, subprocess, sys, time\n"
+            "from ctypes import wintypes\n"
             "pid = int(sys.argv[4])\n"
             "if sys.platform == 'win32':\n"
-            "    h = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)\n"
+            "    k32 = ctypes.windll.kernel32\n"
+            "    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]\n"
+            "    k32.OpenProcess.restype = wintypes.HANDLE\n"
+            "    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]\n"
+            "    k32.WaitForSingleObject.restype = wintypes.DWORD\n"
+            "    k32.CloseHandle.argtypes = [wintypes.HANDLE]\n"
+            "    k32.CloseHandle.restype = wintypes.BOOL\n"
+            "    h = k32.OpenProcess(0x00100000, False, pid)\n"
             "    if h:\n"
-            "        ctypes.windll.kernel32.WaitForSingleObject(h, 10000)\n"
-            "        ctypes.windll.kernel32.CloseHandle(h)\n"
+            "        k32.WaitForSingleObject(h, 10000)\n"
+            "        k32.CloseHandle(h)\n"
             "time.sleep(0.35)\n"
             "subprocess.Popen([sys.argv[1], sys.argv[2]], cwd=sys.argv[3], close_fds=True)\n"
         )

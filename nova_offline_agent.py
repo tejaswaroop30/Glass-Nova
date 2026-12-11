@@ -212,6 +212,8 @@ class OfflineAgent:
                 )
 
                 chat_res = self.ollama.chat(messages=messages, model=model, temperature=0.25)
+                if self._cancel_event.is_set():
+                    return {"ok": False, "mode": "cancelled", "message": "Offline task was cancelled."}
                 if not chat_res.get("ok"):
                     return {
                         "ok": False,

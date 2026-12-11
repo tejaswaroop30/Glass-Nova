@@ -23,12 +23,16 @@ class RegionSelector(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setCursor(Qt.CrossCursor)
         self._origin: Optional[QPoint] = None
+        self._resolved: bool = False
         self._band = QRubberBand(QRubberBand.Rectangle, self)
         screens = QApplication.screens()
-        geometry = screens[0].geometry()
-        for screen in screens[1:]:
-            geometry = geometry.united(screen.geometry())
-        self.setGeometry(geometry)
+        if screens:
+            geometry = screens[0].geometry()
+            for screen in screens[1:]:
+                geometry = geometry.united(screen.geometry())
+            self.setGeometry(geometry)
+        else:
+            self.setGeometry(QRect(0, 0, 1920, 1080))
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -50,6 +54,7 @@ class RegionSelector(QWidget):
         if self._origin is None:
             return
         rect = QRect(self._origin, event.position().toPoint()).normalized()
+        self._resolved = True
         self._band.hide()
         self.hide()
         self.close()
@@ -73,9 +78,17 @@ class RegionSelector(QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
+            self._resolved = True
             self._band.hide()
             self.close()
             self.cancelled.emit()
+
+    def closeEvent(self, event):
+        if not getattr(self, "_resolved", False):
+            self._resolved = True
+            self._band.hide()
+            self.cancelled.emit()
+        super().closeEvent(event)
 
 
 class ScreenPointingService:
