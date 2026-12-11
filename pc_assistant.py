@@ -82,6 +82,7 @@ workflow_recorder = WorkflowRecorder(allowed_actions=ALLOWLISTED_WORKFLOW_ACTION
 workflow_store = WorkflowStore(WORKFLOWS_DIR)
 _active_walkthrough: Walkthrough | None = None
 _active_workflow_player: WorkflowPlayer | None = None
+_workflow_replay_lock = threading.Lock()
 
 
 def _load_nova_dotenv() -> None:
@@ -865,12 +866,17 @@ def replay_saved_workflow(workflow_id: str) -> dict:
         )
 
     player = WorkflowPlayer(action_executor=_exec, confirm_step=_confirm, verify_step=_verify)
-    _active_workflow_player = player
+    with _workflow_replay_lock:
+        if _active_workflow_player is not None:
+            return {"ok": False, "verified": False, "message": "Another workflow replay is already running. Cancel it first."}
+        _active_workflow_player = player
     emit("workflow_replay_status", status="started", workflow_id=target_wf.workflow_id, name=target_wf.name, total=total)
     try:
         outcome = player.play(target_wf)
     finally:
-        _active_workflow_player = None
+        with _workflow_replay_lock:
+            if _active_workflow_player is player:
+                _active_workflow_player = None
         emit("state", v="idle")
     emit("workflow_replay_status", status="finished", workflow_id=target_wf.workflow_id, name=target_wf.name, outcome=outcome)
     return outcome
@@ -1216,15 +1222,24 @@ class LiveManager:
         live_candidates = get_live_models()
         model_idx = 0
         delay, first = 0.0, True
+        offline_probe_ts = 0.0
+        last_offline_label = None
         while not self.closing:
             if self._preferred_ai_mode == "offline":
                 self.ready.clear()
                 self.session = None
-                self.voice_state.set_ai_backend("offline", self._detect_offline_provider_label())
-                emit("status", v="offline")
-                self.emit_voice_state()
+                now_mono = time.monotonic()
+                if last_offline_label is None or (now_mono - offline_probe_ts) >= 5.0:
+                    offline_probe_ts = now_mono
+                    new_label = await asyncio.to_thread(self._detect_offline_provider_label)
+                    if new_label != last_offline_label:
+                        last_offline_label = new_label
+                        self.voice_state.set_ai_backend("offline", new_label)
+                        emit("status", v="offline")
+                        self.emit_voice_state()
                 await self._sleep_or_stop(0.5)
                 continue
+            last_offline_label = None
             active_model = live_candidates[min(model_idx, len(live_candidates) - 1)]
             connected, started = False, 0.0
             if first:
@@ -1597,14 +1612,14 @@ class LiveManager:
             with self._tts_lock:
                 if epoch_id != self._tts_epoch or not self.voice_output or self.closing:
                     return
-            cleanup_fn = None
-            voice = None
-            try:
                 _mic_stream_state["barge_in_triggered"] = False
                 _mic_stream_state["barge_in_hits"] = 0
                 _mic_stream_state["speaking"] = True
                 self.voice_state.set_speaking(True)
                 _mic_stream_state["mute_until"] = time.monotonic() + max(1.5, min(6.0, len(msg_text) * 0.065))
+            cleanup_fn = None
+            voice = None
+            try:
                 voice, cleanup_fn, info = self._create_sapi_voice()
                 if voice is None:
                     if not getattr(self, "_tts_error_logged", False):
@@ -2349,8 +2364,17 @@ class LiveManager:
                     w_act = msg.get("action", "status")
                     w_goal = msg.get("goal", "")
                     w_steps = msg.get("steps")
-                    res = await asyncio.to_thread(walkthrough_control, action=w_act, goal=w_goal, steps=w_steps)
-                    emit("log", text=f"[Walkthrough] {res.get('message', '')}")
+
+                    async def _run_wt(act=w_act, goal=w_goal, steps=w_steps):
+                        try:
+                            res = await asyncio.to_thread(walkthrough_control, action=act, goal=goal, steps=steps)
+                            emit("log", text=f"[Walkthrough] {res.get('message', '')}")
+                        except Exception as exc:
+                            emit("log", text=f"[Walkthrough] Error: {exc}")
+
+                    wt_task = asyncio.create_task(_run_wt())
+                    self.tool_tasks.add(wt_task)
+                    wt_task.add_done_callback(self.tool_tasks.discard)
                 elif cmd == "workflow_cmd":
                     wf_act = msg.get("action", "list")
                     wf_name = msg.get("name", "")
@@ -2368,28 +2392,49 @@ class LiveManager:
                         _emit_workflows_sync()
                     elif wf_act == "update_steps":
                         # Allow editing/updating a saved workflow's name and steps from the review/edit UI
+                        from nova.workflows.security import _contains_sensitive_data as _wf_has_secret
                         target_id = str(wf_id).strip()
                         new_steps_raw = msg.get("steps", [])
+                        clean_wf_name = (wf_name or "").strip()[:100]
+                        if clean_wf_name and _wf_has_secret({}, clean_wf_name):
+                            emit("log", text="[Workflow] Rejected workflow update: name appears to contain sensitive data.")
+                            _emit_workflows_sync()
+                            continue
                         for existing in workflow_store.list_workflows():
                             if existing.workflow_id == target_id:
                                 valid_steps = []
+                                rejected_count = 0
                                 for s in new_steps_raw:
-                                    if isinstance(s, dict) and s.get("action") in ALLOWLISTED_WORKFLOW_ACTIONS:
-                                        valid_steps.append(
-                                            WorkflowStep(
-                                                action=str(s["action"]),
-                                                arguments=dict(s.get("arguments") or {}),
-                                                description=str(s.get("description") or s["action"]),
-                                                created_at=float(s.get("created_at") or time.time()),
-                                            )
-                                        )
+                                    if not isinstance(s, dict) or s.get("action") not in ALLOWLISTED_WORKFLOW_ACTIONS:
+                                        rejected_count += 1
+                                        continue
+                                    s_act = str(s["action"]).strip()
+                                    s_args = dict(s.get("arguments") or {})
+                                    s_desc = str(s.get("description") or s_act)
+                                    if _wf_has_secret(s_args, s_desc):
+                                        rejected_count += 1
+                                        continue
+                                    ok_schema, _reason = validate_proposed_action({"action": s_act, "arguments": s_args})
+                                    if not ok_schema:
+                                        rejected_count += 1
+                                        continue
+                                    valid_steps.append(
+                                        WorkflowStep.from_dict({
+                                            "action": s_act,
+                                            "arguments": s_args,
+                                            "description": s_desc,
+                                            "created_at": s.get("created_at") or time.time(),
+                                        })
+                                    )
                                 updated = Workflow(
                                     workflow_id=existing.workflow_id,
-                                    name=(wf_name or existing.name).strip()[:100],
+                                    name=clean_wf_name or existing.name,
                                     created_at=existing.created_at,
                                     steps=valid_steps,
                                 )
                                 workflow_store.save(updated)
+                                if rejected_count:
+                                    emit("log", text=f"[Workflow] Skipped {rejected_count} invalid or sensitive step(s) while updating '{updated.name}'.")
                                 break
                         _emit_workflows_sync()
                     else:
@@ -2397,7 +2442,16 @@ class LiveManager:
                         emit("log", text=f"[Workflow] {res.get('message', '')}")
                 elif cmd == "point_at_screen":
                     q = str(msg.get("question", "")).strip()
-                    await asyncio.to_thread(point_at_screen, question=q)
+
+                    async def _run_point(question=q):
+                        try:
+                            await asyncio.to_thread(point_at_screen, question=question)
+                        except Exception as exc:
+                            emit("log", text=f"[Point at Screen] Error: {exc}")
+
+                    pt_task = asyncio.create_task(_run_point())
+                    self.tool_tasks.add(pt_task)
+                    pt_task.add_done_callback(self.tool_tasks.discard)
                 elif cmd in ("mic_start", "voice_start"):
                     await self.mic_start()
                 elif cmd in ("mic_stop", "voice_stop"):

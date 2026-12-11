@@ -607,15 +607,22 @@ def open_app(app: str, new_window: bool = False):
 
 
 def open_folder(path: str):
-    global _last_opened_folder
     _ensure_explorer_shell_running()
-    resolved = _resolve_path(path) if path and path.strip() else (Path.home() / "Downloads")
+    raw_path = (path or "").strip()
+    # Reject URI schemes (e.g. search-ms:, file://, ms-settings:) and UNC shares while allowing Windows drive letters (C:\)
+    if raw_path and (re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]{1,}:", raw_path) or raw_path.startswith("\\\\")):
+        return _err(f"Refusing to open non-local URI or network share via open_folder: '{raw_path}'.")
+    resolved = _resolve_path(raw_path) if raw_path else (Path.home() / "Downloads")
     if resolved.is_file():
         return open_file(str(resolved))
     if not resolved.is_dir():
-        maybe_file = _find_user_file(path)
+        maybe_file = _find_user_file(raw_path)
         if maybe_file is not None and maybe_file.is_file():
             return open_file(str(maybe_file))
+        return _err(f"Folder not found: '{raw_path or resolved}'.")
+    prot = _is_protected_path(resolved)
+    if prot:
+        return _err(prot)
     p = str(resolved)
     before_wins = _snapshot_visible_windows()
     try:

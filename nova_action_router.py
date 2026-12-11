@@ -275,8 +275,15 @@ class ApprovedActionBroker:
             return {"ok": False, "verified": False, "denied": True, "message": "User declined this action."}
         if self.permission_checker and name in ACTION_SCHEMAS:
             perm_cat = ACTION_SCHEMAS[name].get("permission")
-            # Avoid double-prompting on delete_file(confirm=False) before the tool asks for confirmation
-            skip_pre_perm = (name == "delete_file" and not bool(args.get("confirm", False)))
+            # Avoid double-prompting on delete_file(confirm=False) before the tool asks for confirmation,
+            # and always allow stopping/pausing/checking hand gestures even when mouse_keyboard is revoked.
+            skip_pre_perm = (
+                (name == "delete_file" and not bool(args.get("confirm", False)))
+                or (
+                    name == "hand_gesture_control"
+                    and str(args.get("action") or "").strip().lower() in ("stop", "pause", "hide_preview", "status", "off", "disable")
+                )
+            )
             if perm_cat and not skip_pre_perm:
                 desc = str(action.get("description") or f"Execute {name}")
                 if not self.permission_checker(perm_cat, desc):

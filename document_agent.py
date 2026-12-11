@@ -259,6 +259,15 @@ def analyze_document(path: Optional[str] = None,
                 "message": "No document could be found on disk or on screen. Please specify the PDF path."
             }
 
+    from tools_files import _is_protected_path
+    prot_err = _is_protected_path(target)
+    if prot_err:
+        return {
+            "ok": False,
+            "verified": False,
+            "message": prot_err,
+        }
+
     action_desc = f"Read and explain document '{target.name}'"
     if not permissions.request_permission("document_access", action_desc, {"path": str(target)}):
         return {

@@ -417,51 +417,94 @@ def capture_region_jpeg(rect_or_box, max_dimension: int = 1400, quality: int = 8
     # Method 1: Win32 GDI BitBlt from virtual desktop coordinates
     try:
         import ctypes
+        from ctypes import wintypes
         user32 = ctypes.windll.user32
         gdi32 = ctypes.windll.gdi32
+        user32.GetDC.argtypes = [wintypes.HWND]
+        user32.GetDC.restype = wintypes.HDC
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.ReleaseDC.restype = ctypes.c_int
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.BitBlt.argtypes = [
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+        ]
+        gdi32.BitBlt.restype = wintypes.BOOL
+        gdi32.GetDIBits.argtypes = [
+            wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+        ]
+        gdi32.GetDIBits.restype = ctypes.c_int
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteObject.restype = wintypes.BOOL
+        gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        gdi32.DeleteDC.restype = wintypes.BOOL
+
         hdc = user32.GetDC(0)
         if hdc:
+            mdc = None
+            bmp = None
+            old_bmp = None
             try:
                 mdc = gdi32.CreateCompatibleDC(hdc)
                 bmp = gdi32.CreateCompatibleBitmap(hdc, rw, rh)
-                gdi32.SelectObject(mdc, bmp)
-                gdi32.BitBlt(mdc, 0, 0, rw, rh, hdc, rx, ry, 0x00CC0020 | 0x40000000)
+                if mdc and bmp:
+                    old_bmp = gdi32.SelectObject(mdc, bmp)
+                    gdi32.BitBlt(mdc, 0, 0, rw, rh, hdc, rx, ry, 0x00CC0020 | 0x40000000)
 
-                class BITMAPINFOHEADER(ctypes.Structure):
-                    _fields_ = [
-                        ("biSize", ctypes.c_uint32),
-                        ("biWidth", ctypes.c_int32),
-                        ("biHeight", ctypes.c_int32),
-                        ("biPlanes", ctypes.c_uint16),
-                        ("biBitCount", ctypes.c_uint16),
-                        ("biCompression", ctypes.c_uint32),
-                        ("biSizeImage", ctypes.c_uint32),
-                        ("biXPelsPerMeter", ctypes.c_int32),
-                        ("biYPelsPerMeter", ctypes.c_int32),
-                        ("biClrUsed", ctypes.c_uint32),
-                        ("biClrImportant", ctypes.c_uint32),
-                    ]
+                    class BITMAPINFOHEADER(ctypes.Structure):
+                        _fields_ = [
+                            ("biSize", ctypes.c_uint32),
+                            ("biWidth", ctypes.c_int32),
+                            ("biHeight", ctypes.c_int32),
+                            ("biPlanes", ctypes.c_uint16),
+                            ("biBitCount", ctypes.c_uint16),
+                            ("biCompression", ctypes.c_uint32),
+                            ("biSizeImage", ctypes.c_uint32),
+                            ("biXPelsPerMeter", ctypes.c_int32),
+                            ("biYPelsPerMeter", ctypes.c_int32),
+                            ("biClrUsed", ctypes.c_uint32),
+                            ("biClrImportant", ctypes.c_uint32),
+                        ]
 
-                bmi = BITMAPINFOHEADER()
-                bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-                bmi.biWidth = rw
-                bmi.biHeight = -rh
-                bmi.biPlanes = 1
-                bmi.biBitCount = 32
-                bmi.biCompression = 0
+                    bmi = BITMAPINFOHEADER()
+                    bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+                    bmi.biWidth = rw
+                    bmi.biHeight = -rh
+                    bmi.biPlanes = 1
+                    bmi.biBitCount = 32
+                    bmi.biCompression = 0
 
-                buf = ctypes.create_string_buffer(rw * rh * 4)
-                gdi32.GetDIBits(mdc, bmp, 0, rh, buf, ctypes.byref(bmi), 0)
-                gdi32.DeleteObject(bmp)
-                gdi32.DeleteDC(mdc)
+                    buf = ctypes.create_string_buffer(rw * rh * 4)
+                    gdi32.GetDIBits(mdc, bmp, 0, rh, buf, ctypes.byref(bmi), 0)
 
-                img = Image.frombuffer("RGBA", (rw, rh), buf, "raw", "BGRA", 0, 1).convert("RGB")
-                colors = img.getcolors(maxcolors=2)
-                if not (colors and len(colors) == 1):
-                    data, _, _ = _resize_and_encode_jpeg(img, max_dimension, quality)
-                    if data:
-                        return data
+                    img = Image.frombuffer("RGBA", (rw, rh), buf, "raw", "BGRA", 0, 1).convert("RGB")
+                    colors = img.getcolors(maxcolors=2)
+                    if not (colors and len(colors) == 1):
+                        data, _, _ = _resize_and_encode_jpeg(img, max_dimension, quality)
+                        if data:
+                            return data
             finally:
+                if mdc and old_bmp:
+                    try:
+                        gdi32.SelectObject(mdc, old_bmp)
+                    except Exception:
+                        pass
+                if bmp:
+                    try:
+                        gdi32.DeleteObject(bmp)
+                    except Exception:
+                        pass
+                if mdc:
+                    try:
+                        gdi32.DeleteDC(mdc)
+                    except Exception:
+                        pass
                 user32.ReleaseDC(0, hdc)
     except Exception:
         pass

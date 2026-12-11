@@ -688,24 +688,30 @@ class Nova(QMainWindow):
         self.append_log('[Briefing] Building your Smart Daily Briefing…')
 
         def _worker():
-            tasks = []
             try:
-                import tools
-                t_res = tools.task_control(action='list')
-                if isinstance(t_res, dict) and t_res.get('ok'):
-                    tasks = t_res.get('tasks', []) or []
-            except Exception:
+                tasks = []
+                try:
+                    import tools
+                    t_res = tools.task_control(action='list')
+                    if isinstance(t_res, dict) and t_res.get('ok'):
+                        tasks = t_res.get('tasks', []) or []
+                except Exception:
+                    pass
+                ics_url = load_calendar_ics_url()
+                cal_events, cal_err = ([], '')
+                if ics_url:
+                    cal_events, cal_err = fetch_ics_events_today(ics_url, timeout=5.0)
+                briefing = build_daily_briefing(
+                    tasks=tasks,
+                    calendar_events=cal_events,
+                    calendar_error=cal_err,
+                )
+            except Exception as exc:
+                briefing = f"Could not generate Daily Briefing: {exc}"
+            try:
+                self._daily_briefing_ready.emit(briefing)
+            except RuntimeError:
                 pass
-            ics_url = load_calendar_ics_url()
-            cal_events, cal_err = ([], '')
-            if ics_url:
-                cal_events, cal_err = fetch_ics_events_today(ics_url, timeout=5.0)
-            briefing = build_daily_briefing(
-                tasks=tasks,
-                calendar_events=cal_events,
-                calendar_error=cal_err,
-            )
-            self._daily_briefing_ready.emit(briefing)
 
         threading.Thread(target=_worker, daemon=True, name='nova-daily-briefing').start()
 
@@ -1771,9 +1777,12 @@ class Nova(QMainWindow):
         self.settings.setValue('wake_enabled', 'true' if self.wake_enabled else 'false')
         if self.wake_enabled:
             if self.wake_listener:
-                self.wake_listener.start()
-                self.wake_listener.resume()
-            self.append_log('Wake word "Hey Nova" resumed.')
+                if getattr(self, 'text_mode_active', False) or getattr(self, 'mic_on', False) or getattr(self, 'mic_starting', False):
+                    self.wake_listener.pause()
+                else:
+                    self.wake_listener.start()
+                    self.wake_listener.resume()
+            self.append_log('Wake word "Hey Nova" enabled.')
         else:
             if self.wake_listener:
                 self.wake_listener.pause()

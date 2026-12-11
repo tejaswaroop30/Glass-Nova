@@ -181,9 +181,13 @@ class OllamaClient:
     """Lightweight stdlib HTTP client for local Ollama with VRAM-safe single-model management."""
 
     def __init__(self, base_url: str = DEFAULT_OLLAMA_URL, timeout: float = 45.0):
-        self.base_url = (base_url or DEFAULT_OLLAMA_URL).rstrip("/")
+        raw_url = (base_url or DEFAULT_OLLAMA_URL).strip().rstrip("/")
+        if raw_url and "://" not in raw_url:
+            raw_url = f"http://{raw_url}"
+        self.base_url = raw_url
         self.timeout = float(timeout)
         self._lock = threading.RLock()
+        self._infer_lock = threading.Lock()
         self.preferred_model: str = DEFAULT_OFFLINE_MODEL
         self.preferred_vision_model: str = DEFAULT_OFFLINE_VISION_MODEL
         self.cpu_only: bool = False
@@ -373,50 +377,52 @@ class OllamaClient:
                 "error": "No local Ollama model is installed or Ollama is not running. Run 'ollama pull qwen2.5:3b' to enable local AI.",
             }
 
-        # On 4 GB VRAM laptops, unload any previously active different model before loading the new one
-        with self._lock:
-            prev = self._active_loaded_model
-        if prev and prev != chosen:
-            self.unload_model(prev)
-
-        def _invoke(force_cpu: bool) -> Dict[str, Any]:
-            options: Dict[str, Any] = {
-                "temperature": float(temperature),
-                "num_ctx": int(num_ctx),
-            }
-            if force_cpu or self.cpu_only:
-                options["num_gpu"] = 0
-            payload = {
-                "model": chosen,
-                "messages": messages,
-                "stream": False,
-                "keep_alive": keep_alive,
-                "options": options,
-            }
-            res = self._http_json("/api/chat", payload=payload)
-            msg_obj = res.get("message") or {}
-            content = str(msg_obj.get("content") or "").strip()
+        # Serialize single-model VRAM unload + inference so concurrent calls cannot load 2 models into 4 GB VRAM
+        with self._infer_lock:
             with self._lock:
-                self._active_loaded_model = chosen
-            return {
-                "ok": True,
-                "model": chosen,
-                "content": content,
-                "cpu_mode": bool(force_cpu or self.cpu_only),
-            }
+                prev = self._active_loaded_model
+            if prev and prev != chosen:
+                self.unload_model(prev)
 
-        try:
-            return _invoke(force_cpu=self.cpu_only)
-        except Exception as exc:
-            # Automatic CPU fallback if GPU VRAM allocation fails
-            if cpu_fallback and not self.cpu_only:
-                try:
-                    out = _invoke(force_cpu=True)
-                    out["warning"] = f"GPU inference failed ({exc}); completed using CPU fallback."
-                    return out
-                except Exception as exc2:
-                    return {"ok": False, "model": chosen, "error": f"Local Ollama inference failed: {exc2}"}
-            return {"ok": False, "model": chosen, "error": f"Local Ollama inference failed: {exc}"}
+            def _invoke(force_cpu: bool) -> Dict[str, Any]:
+                options: Dict[str, Any] = {
+                    "temperature": float(temperature),
+                    "num_ctx": int(num_ctx),
+                }
+                if force_cpu or self.cpu_only:
+                    options["num_gpu"] = 0
+                payload = {
+                    "model": chosen,
+                    "messages": messages,
+                    "stream": False,
+                    "keep_alive": keep_alive,
+                    "options": options,
+                }
+                res = self._http_json("/api/chat", payload=payload)
+                msg_obj = res.get("message") or {}
+                content = str(msg_obj.get("content") or "").strip()
+                with self._lock:
+                    self._active_loaded_model = chosen
+                return {
+                    "ok": True,
+                    "model": chosen,
+                    "content": content,
+                    "cpu_mode": bool(force_cpu or self.cpu_only),
+                }
+
+            try:
+                return _invoke(force_cpu=self.cpu_only)
+            except Exception as exc:
+                # Automatic CPU fallback if GPU VRAM allocation fails (skip retrying on timeouts/connection errors)
+                is_net_or_timeout = isinstance(exc, (TimeoutError, urllib.error.URLError))
+                if cpu_fallback and not self.cpu_only and not is_net_or_timeout:
+                    try:
+                        out = _invoke(force_cpu=True)
+                        out["warning"] = f"GPU inference failed ({exc}); completed using CPU fallback."
+                        return out
+                    except Exception as exc2:
+                        return {"ok": False, "model": chosen, "error": f"Local Ollama inference failed: {exc2}"}
+                return {"ok": False, "model": chosen, "error": f"Local Ollama inference failed: {exc}"}
 
     def analyze_image_local(
         self,

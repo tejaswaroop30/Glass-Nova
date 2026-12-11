@@ -614,6 +614,46 @@ class ComprehensiveSecurityHardeningTests(unittest.TestCase):
             with ipc_bridge._pending_perms_lock:
                 ipc_bridge._pending_perms.pop("fd_1", None)
 
+    def test_batch2_high_severity_hardening(self):
+        from nova.workflows.security import _contains_sensitive_data
+        from nova_action_router import ApprovedActionBroker
+        import document_agent
+        import nova_offline_ai
+        import tools
+
+        # H3: Recursive secret filter catches nested keys and GitHub/AWS/Slack tokens without 'aiza' false positives
+        self.assertTrue(_contains_sensitive_data({"headers": {"Authorization": "Bearer xyz"}}))
+        self.assertTrue(_contains_sensitive_data({"items": ["ghp_" + "A" * 24]}))
+        self.assertTrue(_contains_sensitive_data({"items": ["AKIAIOSFODNN7EXAMPLE"]}))
+        self.assertTrue(_contains_sensitive_data({"items": ["xoxb-1234567890-abcdef"]}))
+        self.assertFalse(_contains_sensitive_data({"query": "aiza restaurant near me"}))
+
+        # H5: open_folder rejects URI schemes, UNC shares, and protected system folders
+        for bad_folder in ("search-ms:query=secret", "file:///C:/Windows", r"\\evil-host\share", r"C:\Windows\System32"):
+            r_fld = tools.open_folder(bad_folder)
+            self.assertFalse(r_fld["ok"], f"open_folder should reject {bad_folder!r}")
+
+        # H6: document_agent.analyze_document blocks protected system paths
+        r_doc = document_agent.analyze_document(path=r"C:\Windows\win.ini", query="read this")
+        self.assertFalse(r_doc["ok"])
+
+        # H11: OllamaClient normalizes schemeless OLLAMA_HOST and exposes _infer_lock
+        client = nova_offline_ai.OllamaClient(base_url="127.0.0.1:11434")
+        self.assertEqual(client.base_url, "http://127.0.0.1:11434")
+        self.assertTrue(hasattr(client, "_infer_lock"))
+
+        # H16a: ApprovedActionBroker allows stopping hand gestures even when mouse_keyboard is denied
+        broker = ApprovedActionBroker(
+            approval=lambda _a: True,
+            permission_checker=lambda _cat, _desc: False,
+        )
+        broker.register("hand_gesture_control", lambda action="stop", show_preview=False: {"ok": True, "verified": True, "message": "Stopped"})
+        r_stop = broker.execute({"action": "hand_gesture_control", "arguments": {"action": "stop"}})
+        self.assertTrue(r_stop["ok"])
+        r_start = broker.execute({"action": "hand_gesture_control", "arguments": {"action": "start"}})
+        self.assertFalse(r_start["ok"])
+        self.assertTrue(r_start.get("permission_denied"))
+
 
 if __name__ == "__main__":
     unittest.main()
