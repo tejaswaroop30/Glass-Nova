@@ -533,6 +533,87 @@ class ComprehensiveSecurityHardeningTests(unittest.TestCase):
             self.assertTrue(res_del["result"]["ok"])
             self.assertFalse(target.exists())
 
+    def test_batch1_critical_security_and_crash_hardening(self):
+        import threading
+        from unittest.mock import patch
+        import nova_local_knowledge as nlk
+        import nova.permissions.ipc_bridge as ipc_bridge
+        import pc_assistant as pa
+        import tools
+
+        # C1: Python sandbox blocks str.format / format_map attribute traversal and dunder methods
+        err_fmt = nlk._validate_safe_python_ast('"{0.__globals__}".format(math.factorial)')
+        self.assertIsNotNone(err_fmt)
+        self.assertIn("format", err_fmt.lower())
+        err_fmap = nlk._validate_safe_python_ast('"{x}".format_map({"x": 1})')
+        self.assertIsNotNone(err_fmap)
+        err_del = nlk._validate_safe_python_ast("class X:\n    def __del__(self):\n        pass")
+        self.assertIsNotNone(err_del)
+
+        # C2: open_app blocks interpreters, LOLBins, arbitrary CLI args, and script extensions
+        for bad_app in (
+            "python -c print(1)",
+            "mshta http://example.com",
+            "rundll32 user32.dll,LockWorkStation",
+            r"C:\evil\payload.bat",
+            r"C:\Windows\System32\cmd.exe",
+        ):
+            res_bad = tools.open_app(bad_app)
+            self.assertFalse(res_bad["ok"], f"open_app should reject {bad_app!r}")
+
+        # C3: app_control blocks wildcards (*, ?) so taskkill /IM cannot bypass _PROTECTED_PROCESSES
+        permissions.set_prompt_callback(lambda cat, desc, det: "allow_session")
+        with patch.object(tools.subprocess, "run") as mock_tk:
+            for wild in ("*", "exp*", "python*", "note?.exe"):
+                r_wild = tools.app_control("force_close", wild)
+                self.assertFalse(r_wild["ok"], f"app_control should reject wildcard {wild!r}")
+            mock_tk.assert_not_called()
+
+        # C4: Direct consecutive ALWAYS_PROMPT requests must prompt EVERY time (no unconsumed 4s grace bypass)
+        prompt_count = 0
+
+        def _count_cb(cat, desc, det):
+            nonlocal prompt_count
+            prompt_count += 1
+            return "allow_once"
+
+        permissions.revoke_all()
+        permissions.set_prompt_callback(_count_cb)
+        self.assertTrue(permissions.request_permission("file_delete", "Delete file A"))
+        self.assertTrue(permissions.request_permission("file_delete", "Delete file B"))
+        self.assertEqual(prompt_count, 2)
+
+        # C5: Voice approval resolves ONLY ONE pending request (never broadcasts to all pending prompts)
+        ev1, ev2 = threading.Event(), threading.Event()
+        with pa._pending_perms_lock:
+            pa._pending_perms["req_one"] = {"event": ev1, "decision": "deny", "category": "screen_view", "voice": False}
+            pa._pending_perms["req_two"] = {"event": ev2, "decision": "deny", "category": "file_delete", "voice": False}
+        try:
+            resolved = pa._resolve_pending_perm_by_voice("allow_once", heard="allow once")
+            self.assertTrue(resolved)
+            self.assertEqual(int(ev1.is_set()) + int(ev2.is_set()), 1)
+        finally:
+            with pa._pending_perms_lock:
+                pa._pending_perms.pop("req_one", None)
+                pa._pending_perms.pop("req_two", None)
+
+        # C6: ui.Nova defines _orb_state_sig for thread-safe Qt marshaling in _analyze_selected_region
+        import ui
+        self.assertTrue(hasattr(ui.Nova, "_orb_state_sig"))
+
+        # C7: nova.permissions.ipc_bridge resolves MicStreamState cleanly and rejects allow_session on file_delete
+        ev_fd = threading.Event()
+        with ipc_bridge._pending_perms_lock:
+            ipc_bridge._pending_perms["fd_1"] = {"event": ev_fd, "decision": "deny", "category": "file_delete", "voice": False}
+        try:
+            self.assertFalse(ipc_bridge._resolve_pending_perm_by_voice("allow_session", heard="allow session", target_req_id="fd_1"))
+            self.assertFalse(ev_fd.is_set())
+            self.assertTrue(ipc_bridge._resolve_pending_perm_by_voice("allow_once", heard="allow once", target_req_id="fd_1"))
+            self.assertTrue(ev_fd.is_set())
+        finally:
+            with ipc_bridge._pending_perms_lock:
+                ipc_bridge._pending_perms.pop("fd_1", None)
+
 
 if __name__ == "__main__":
     unittest.main()

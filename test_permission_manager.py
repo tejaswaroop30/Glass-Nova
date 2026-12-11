@@ -175,16 +175,19 @@ class TestPermissionManagerRequestPermission(unittest.TestCase):
         self.pm.set_prompt_callback(lambda cat, desc, det: "once")
         result = self.pm.request_permission("screen_view", "View screen")
         self.assertTrue(result)
-        # allow_once should NOT set session grant
+        # allow_once should NOT set session grant and direct calls must NOT leave an unconsumed grace token
         self.assertFalse(self.pm.is_granted("screen_view"))
-        # But should set once_grants_until
+        self.assertNotIn("screen_view", self.pm.once_grants_until)
+        # Broker pre-checks DO set a short single-use grace token to prevent double-prompting the inner tool
+        self.assertTrue(self.pm.request_permission("screen_view", "Execute look_at_screen"))
         self.assertIn("screen_view", self.pm.once_grants_until)
 
     def test_allow_true_via_callback(self):
         self.pm.set_prompt_callback(lambda cat, desc, det: "true")
         result = self.pm.request_permission("screen_view", "View screen")
         self.assertTrue(result)
-        self.assertIn("screen_view", self.pm.once_grants_until)
+        self.assertFalse(self.pm.is_granted("screen_view"))
+        self.assertNotIn("screen_view", self.pm.once_grants_until)
 
     def test_allow_yes_via_callback(self):
         self.pm.set_prompt_callback(lambda cat, desc, det: "yes")
@@ -209,10 +212,10 @@ class TestPermissionManagerRequestPermission(unittest.TestCase):
             pm = PermissionManager()
             pm.set_prompt_callback(lambda c, d, det: "session")
             result = pm.request_permission(cat, "Test action")
-            # Should allow but as allow_once (4-second grace), not session
+            # Should allow once without setting session grant or leaving an unconsumed grace token
             self.assertTrue(result)
             self.assertFalse(pm.is_granted(cat))
-            self.assertIn(cat, pm.once_grants_until)
+            self.assertNotIn(cat, pm.once_grants_until)
 
     def test_session_grant_caches_for_future_requests(self):
         self.pm.set_prompt_callback(lambda cat, desc, det: "session")

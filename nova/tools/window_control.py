@@ -428,6 +428,10 @@ def app_control(action: str, app: str, force: bool = False):
 
             exe = aliases.get(app_clean, app_clean if app_clean.endswith(".exe") else f"{app_clean}.exe")
 
+            # Block wildcards (*, ?) and path separators so taskkill /IM cannot bypass _PROTECTED_PROCESSES
+            if any(ch in exe for ch in ("*", "?", "\\", "/")):
+                return _err(f"Refusing to terminate process with wildcard or path characters: '{exe}'.")
+
             # Never kill critical Windows shell/system processes or Nova's own Python process
             if exe.lower() in _PROTECTED_PROCESSES:
                 closed_by_title = close_title_fn(app_clean)

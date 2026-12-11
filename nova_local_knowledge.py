@@ -507,8 +507,10 @@ def _validate_safe_python_ast(code: str) -> Optional[str]:
             node_type = type(node).__name__
             return f"'{node_type}' is not allowed in the safe Python sandbox."
         if isinstance(node, ast.Attribute):
-            if node.attr.startswith("__") or node.attr in _DANGEROUS_ATTRS:
+            if node.attr.startswith("__") or node.attr in _DANGEROUS_ATTRS or node.attr in ("format", "format_map"):
                 return f"Access to restricted attribute '{node.attr}' is blocked in the safe Python sandbox."
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("__"):
+            return f"Defining dunder method '{node.name}' is blocked in the safe Python sandbox."
         if isinstance(node, ast.Name) and (node.id.startswith("__") or node.id.startswith("_safe_")):
             return f"Access to restricted identifier '{node.id}' is blocked in the safe Python sandbox."
         if isinstance(node, ast.ExceptHandler):

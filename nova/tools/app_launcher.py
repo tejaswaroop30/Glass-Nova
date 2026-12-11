@@ -483,11 +483,31 @@ def open_app(app: str, new_window: bool = False):
         "fxsound": "fxsound",
         "powershell": None, "command prompt": None, "cmd": None,
     }
-    _blocked_shells = {"powershell", "pwsh", "command prompt", "cmd", "wt", "windowsterminal"}
-    a_stem = Path(a).stem.lower() if a else ""
-    if a in _blocked_shells or a_stem in _blocked_shells:
-        return _err("For safety, PC does not launch command shells.")
+    _blocked_shells = {
+        "powershell", "pwsh", "command prompt", "cmd", "wt", "windowsterminal",
+        "python", "pythonw", "py", "node", "wscript", "cscript", "mshta",
+        "rundll32", "regsvr32", "certutil", "bitsadmin", "msiexec", "reg",
+        "regedit", "schtasks", "wmic", "sc", "net", "netsh", "curl",
+        "bash", "wsl", "sh", "diskpart", "bcdedit", "takeown", "icacls",
+    }
+    first_tok = a.split()[0].strip('"').strip("'") if a else ""
+    a_stem = Path(first_tok).stem.lower() if first_tok else ""
+    a_ext = Path(first_tok).suffix.lower() if first_tok else ""
+    if (
+        a in _blocked_shells
+        or first_tok in _blocked_shells
+        or a_stem in _blocked_shells
+        or (a_ext and a_ext in _BLOCKED_OPEN_EXTS and a not in aliases)
+    ):
+        return _err("For safety, Nova does not launch command shells, script interpreters, or arbitrary executable paths via open_app.")
+    is_aliased = a in aliases
     target = aliases.get(a, app)
+    if not is_aliased:
+        # Block passing arbitrary paths or CLI arguments through open_app for unaliased apps
+        if any(sep in app for sep in ("\\", "/", ":", "--", " -")):
+            return _err(f"For safety, open_app only launches allow-listed desktop apps or installed Start menu apps (rejected '{app}').")
+        if not _check_perm("mouse_keyboard", f"Launch unaliased application '{app}'"):
+            return _err("Mouse and keyboard permission was denied.", permission_denied=True)
     win_hints = {
         "calculator": ("calculator",), "calc": ("calculator",),
         "notepad": ("notepad",), "paint": ("paint",),

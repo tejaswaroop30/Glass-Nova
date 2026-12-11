@@ -275,14 +275,22 @@ def _parse_voice_perm_decision(text: str):
     return None
 
 
-def _resolve_pending_perm_by_voice(decision: str, heard: str = ""):
-    """Resolve eligible waiting permission requests via voice.
+_perm_voice_wait_lock = threading.Lock()
+
+
+def _resolve_pending_perm_by_voice(decision: str, heard: str = "", target_req_id: str = "") -> bool:
+    """Resolve a single eligible waiting permission request via voice (never broadcast to all pending prompts).
 
     For high-risk ALWAYS_PROMPT_CATEGORIES (file_delete, form_purchase, continuous_screen),
     NEVER grant 'allow_session' by voice — only explicit 'allow_once' or 'deny'.
+    Returns True if a pending request was resolved, False otherwise.
     """
     with _pending_perms_lock:
-        for req_id, info in list(_pending_perms.items()):
+        if target_req_id:
+            candidates = [(target_req_id, _pending_perms[target_req_id])] if target_req_id in _pending_perms else []
+        else:
+            candidates = list(reversed(list(_pending_perms.items())))
+        for req_id, info in candidates:
             if info.get("category") in ALWAYS_PROMPT_CATEGORIES and decision not in ("allow_once", "deny"):
                 continue
             if not info["event"].is_set():
@@ -291,6 +299,8 @@ def _resolve_pending_perm_by_voice(decision: str, heard: str = ""):
                 info["heard"] = str(heard or "").strip()
                 info["event"].set()
                 emit("perm_voice_resolved", id=req_id, category=info.get("category", ""), decision=decision, heard=info["heard"])
+                return True
+    return False
 
 
 def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, timeout: float = 90.0):
@@ -317,12 +327,6 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
     if ev.is_set():
         return
 
-    while not _perm_audio_queue.empty():
-        try:
-            _perm_audio_queue.get_nowait()
-        except Exception:
-            break
-
     deadline = time.monotonic() + timeout
     last_partial = ""
     partial_since = 0.0
@@ -332,47 +336,66 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
         toks = [t for t in str(text or "").strip().split() if t != "[unk]"]
         return len(toks) >= 2
 
+    # Serialize access to the shared _perm_audio_queue so concurrent permission waiters never corrupt each other's PCM stream
+    acquired_voice = False
     while not ev.is_set() and time.monotonic() < deadline:
-        if recognizer is None or not _mic_stream_state.get("active") or _mic_stream_state.get("text_mode_locked"):
-            ev.wait(timeout=0.2)
-            continue
-        try:
-            data = _perm_audio_queue.get(timeout=0.05)
-        except queue.Empty:
-            if last_partial and _is_safe_partial(last_partial) and (time.monotonic() - partial_since) >= 0.60:
-                dec = _parse_voice_perm_decision(last_partial)
-                if dec:
-                    _resolve_pending_perm_by_voice(dec, heard=last_partial)
-                    if ev.is_set():
-                        break
-                    last_partial = ""
-            continue
-
-        if _mic_stream_state.get("speaking"):
-            continue
-
-        if recognizer.AcceptWaveform(data):
-            res = json.loads(recognizer.Result() or "{}")
-            heard_txt = res.get("text", "").strip()
-            dec = _parse_voice_perm_decision(heard_txt)
-            if dec:
-                _resolve_pending_perm_by_voice(dec, heard=heard_txt)
-                if ev.is_set():
+        if not acquired_voice:
+            acquired_voice = _perm_voice_wait_lock.acquire(timeout=0.1)
+            if not acquired_voice:
+                ev.wait(timeout=0.1)
+                continue
+            while not _perm_audio_queue.empty():
+                try:
+                    _perm_audio_queue.get_nowait()
+                except Exception:
                     break
-            last_partial = ""
-        else:
-            part = json.loads(recognizer.PartialResult() or "{}")
-            p_text = part.get("partial", "").strip()
-            if p_text != last_partial:
-                last_partial = p_text
-                partial_since = time.monotonic()
-            elif p_text and _is_safe_partial(p_text) and (time.monotonic() - partial_since) >= 0.60:
-                dec = _parse_voice_perm_decision(p_text)
-                if dec:
-                    _resolve_pending_perm_by_voice(dec, heard=p_text)
-                    if ev.is_set():
-                        break
+        try:
+            while not ev.is_set() and time.monotonic() < deadline:
+                if recognizer is None or not _mic_stream_state.get("active") or _mic_stream_state.get("text_mode_locked"):
+                    ev.wait(timeout=0.2)
+                    continue
+                try:
+                    data = _perm_audio_queue.get(timeout=0.05)
+                except queue.Empty:
+                    if last_partial and _is_safe_partial(last_partial) and (time.monotonic() - partial_since) >= 0.60:
+                        dec = _parse_voice_perm_decision(last_partial)
+                        if dec:
+                            _resolve_pending_perm_by_voice(dec, heard=last_partial, target_req_id=req_id)
+                            if ev.is_set():
+                                break
+                            last_partial = ""
+                    continue
+
+                if _mic_stream_state.get("speaking"):
+                    continue
+
+                if recognizer.AcceptWaveform(data):
+                    res = json.loads(recognizer.Result() or "{}")
+                    heard_txt = res.get("text", "").strip()
+                    dec = _parse_voice_perm_decision(heard_txt)
+                    if dec:
+                        _resolve_pending_perm_by_voice(dec, heard=heard_txt, target_req_id=req_id)
+                        if ev.is_set():
+                            break
                     last_partial = ""
+                else:
+                    part = json.loads(recognizer.PartialResult() or "{}")
+                    p_text = part.get("partial", "").strip()
+                    if p_text != last_partial:
+                        last_partial = p_text
+                        partial_since = time.monotonic()
+                    elif p_text and _is_safe_partial(p_text) and (time.monotonic() - partial_since) >= 0.60:
+                        dec = _parse_voice_perm_decision(p_text)
+                        if dec:
+                            _resolve_pending_perm_by_voice(dec, heard=p_text, target_req_id=req_id)
+                            if ev.is_set():
+                                break
+                            last_partial = ""
+        finally:
+            if acquired_voice:
+                _perm_voice_wait_lock.release()
+                acquired_voice = False
+        break
 
     if not ev.is_set():
         emit("perm_timeout", id=req_id)

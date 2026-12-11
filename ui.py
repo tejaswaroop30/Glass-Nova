@@ -69,6 +69,7 @@ from ui_theme import (
 
 class Nova(QMainWindow):
     _daily_briefing_ready = Signal(str)
+    _orb_state_sig = Signal(str)
 
     def __init__(self):
         super().__init__(None, Qt.Window | Qt.FramelessWindowHint); self.setWindowTitle(f'{APP_NAME} — Personal AI'); self.resize(1240, 800); self.setMinimumSize(980, 650)
@@ -151,6 +152,7 @@ class Nova(QMainWindow):
         self._active_region_selector = None
         self._saved_workflows_cache = []
         self._workflow_recording = False
+        self._orb_state_sig.connect(self.set_orb_state)
         self.screen_pointing_service = ScreenPointingService(
             request_screen_permission=self._request_local_screen_permission,
             capture_region_jpeg=self._capture_selected_region_jpeg,
@@ -2933,12 +2935,12 @@ class Nova(QMainWindow):
 
     def _analyze_selected_region(self, image_bytes: bytes, question: str, rect) -> str:
         from screen_agent import analyze_region_bytes
-        self.set_orb_state('thinking')
+        self._orb_state_sig.emit('thinking')
         try:
             # ScreenPointingService already obtained explicit user screen_view permission before capture
             return analyze_region_bytes(image_bytes, question, rect, check_permission=False)
         finally:
-            self.set_orb_state('idle')
+            self._orb_state_sig.emit('idle')
 
     def start_screen_pointing_ui(self, question: str = None):
         q = (question if isinstance(question, str) and question.strip() else None)

@@ -81,13 +81,21 @@ def _parse_voice_perm_decision_local(text: str) -> Optional[str]:
     return None
 
 
-def _resolve_pending_perm_by_voice(decision: str, heard: str = ""):
-    """Resolve eligible waiting permission requests via voice.
+_perm_voice_wait_lock = threading.Lock()
+
+
+def _resolve_pending_perm_by_voice(decision: str, heard: str = "", target_req_id: str = "") -> bool:
+    """Resolve a single eligible waiting permission request via voice (never broadcast to all pending prompts).
     For high-risk ALWAYS_PROMPT_CATEGORIES (file_delete, form_purchase, continuous_screen),
     NEVER grant 'allow_session' by voice — only explicit 'allow_once' or 'deny'.
+    Returns True if a pending request was resolved, False otherwise.
     """
     with _pending_perms_lock:
-        for req_id, info in list(_pending_perms.items()):
+        if target_req_id:
+            candidates = [(target_req_id, _pending_perms[target_req_id])] if target_req_id in _pending_perms else []
+        else:
+            candidates = list(reversed(list(_pending_perms.items())))
+        for req_id, info in candidates:
             if info.get("category") in ALWAYS_PROMPT_CATEGORIES and decision not in ("allow_once", "deny"):
                 continue
             if not info["event"].is_set():
@@ -95,8 +103,8 @@ def _resolve_pending_perm_by_voice(decision: str, heard: str = ""):
                 info["voice"] = True
                 info["heard"] = str(heard or "").strip()
                 info["event"].set()
-                # Emit event will be called by the caller with emit()
-                # We can't emit here without the emit callback
+                return True
+    return False
 
 
 def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, timeout: float = 90.0,
@@ -160,8 +168,7 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
         except queue.Empty:
             if last_partial and _is_safe_partial(last_partial) and (time.monotonic() - partial_since) >= 0.60:
                 dec = _parse_voice_perm_decision_local(last_partial)
-                if dec:
-                    _resolve_pending_perm_by_voice(dec, heard=last_partial)
+                if dec and _resolve_pending_perm_by_voice(dec, heard=last_partial, target_req_id=req_id):
                     if emit_fn:
                         emit_fn("perm_voice_resolved", id=req_id, category=category, decision=dec, heard=last_partial)
                     if ev.is_set():
@@ -176,8 +183,7 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
             res = json.loads(recognizer.Result() or "{}")
             heard_txt = res.get("text", "").strip()
             dec = _parse_voice_perm_decision_local(heard_txt)
-            if dec:
-                _resolve_pending_perm_by_voice(dec, heard=heard_txt)
+            if dec and _resolve_pending_perm_by_voice(dec, heard=heard_txt, target_req_id=req_id):
                 if emit_fn:
                     emit_fn("perm_voice_resolved", id=req_id, category=category, decision=dec, heard=heard_txt)
                 if ev.is_set():
@@ -191,8 +197,7 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
                 partial_since = time.monotonic()
             elif p_text and _is_safe_partial(p_text) and (time.monotonic() - partial_since) >= 0.60:
                 dec = _parse_voice_perm_decision_local(p_text)
-                if dec:
-                    _resolve_pending_perm_by_voice(dec, heard=p_text)
+                if dec and _resolve_pending_perm_by_voice(dec, heard=p_text, target_req_id=req_id):
                     if emit_fn:
                         emit_fn("perm_voice_resolved", id=req_id, category=category, decision=dec, heard=p_text)
                     if ev.is_set():
@@ -232,7 +237,7 @@ def _ipc_perm_callback(category: str, action_desc: str, details: dict) -> str:
         emit_fn("perm_request", id=req_id, category=category, desc=action_desc, details=details or {})
 
     # Import here to avoid circular import
-    from nova.audio.pipeline import _mic_stream_state
+    from nova.audio.sensitivity import MicStreamState as _mic_stream_state
     _wait_for_perm_with_voice(req_id, category, ev, timeout=90.0, mic_stream_state=_mic_stream_state, emit_fn=emit_fn)
 
     with _pending_perms_lock:

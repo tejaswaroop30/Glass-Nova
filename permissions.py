@@ -251,23 +251,30 @@ class PermissionManager:
 
         if not self.prompt_callback:
             # Default to deny if no UI prompt handler is wired
-            self._record_audit(category, action_desc, "deny_no_ui")
+            with self._lock:
+                self._record_audit(category, action_desc, "deny_no_ui")
             return False
 
         decision = self.prompt_callback(category, action_desc, details or {})
         decision_str = str(decision).lower().strip()
+        # Only broker pre-checks ("Execute ..." / "Workflow step:...") need a short single-use
+        # grace token so the inner tool check doesn't double-prompt; direct calls NEVER leave
+        # an unconsumed grace token that could silently approve a second distinct action.
+        is_broker_precheck = str(action_desc or "").startswith(("Execute ", "Workflow step:"))
 
         with self._lock:
             if decision_str in ("session", "allow_session"):
                 if always_prompt:
-                    self.once_grants_until[category] = time.monotonic() + 4.0
+                    if is_broker_precheck:
+                        self.once_grants_until[category] = time.monotonic() + 1.5
                     self._record_audit(category, action_desc, "allow_once")
                 else:
                     self.session_grants[category] = True
                     self._record_audit(category, action_desc, "allow_session")
                 return True
             elif decision_str in ("once", "allow_once", "true", "yes"):
-                self.once_grants_until[category] = time.monotonic() + 4.0
+                if is_broker_precheck:
+                    self.once_grants_until[category] = time.monotonic() + 1.5
                 self._record_audit(category, action_desc, "allow_once")
                 return True
             else:
