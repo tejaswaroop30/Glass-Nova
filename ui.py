@@ -2208,6 +2208,13 @@ class Nova(QMainWindow):
             self.process.setArguments(['--backend'])
         else:
             self.process.setArguments(['-u', str(ROOT / 'pc_assistant.py')])
+        try:
+            from PySide6.QtCore import QProcessEnvironment
+            env = QProcessEnvironment.systemEnvironment()
+            env.insert('NOVA_AI_MODE', str(getattr(self, 'ai_mode', 'hybrid') or 'hybrid'))
+            self.process.setProcessEnvironment(env)
+        except Exception:
+            pass
         self.process.start()
         self._refresh_status(); self.set_orb_state('thinking'); self.append_log('Starting assistant…')
         return True

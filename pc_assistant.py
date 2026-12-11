@@ -1067,7 +1067,13 @@ class LiveManager:
         self._offline_partial_ts = 0.0
         self._offline_last_speech_ts = 0.0
         self._active_offline_voice_task = None
-        self._preferred_ai_mode = "hybrid"
+        init_mode = str(os.environ.get("NOVA_AI_MODE", "hybrid") or "hybrid").strip().lower()
+        self._preferred_ai_mode = init_mode if init_mode in ("offline", "hybrid", "online") else "hybrid"
+        try:
+            import screen_agent
+            screen_agent.set_offline_mode(self._preferred_ai_mode == "offline")
+        except Exception:
+            pass
         self._reset_turn()
         ducker.start()
 
@@ -1242,11 +1248,16 @@ class LiveManager:
             first = False
             try:
                 async with self.client.aio.live.connect(model=active_model, config=self.build_config()) as session:
+                    if self._preferred_ai_mode == "offline" or self.closing:
+                        self.ready.clear()
+                        self.session = None
+                        continue
                     self.session = session
                     connected, started = True, time.monotonic()
                     self.ready.set()
                     self._outage_reported = False
-                    self.voice_state.set_ai_backend("online", f"Gemini Live ({active_model})")
+                    active_mode = self._preferred_ai_mode if self._preferred_ai_mode in ("online", "hybrid") else "hybrid"
+                    self.voice_state.set_ai_backend(active_mode, f"Gemini Live ({active_model})")
                     emit("status", v="ready")
                     self.emit_voice_state()
                     self.set_state(self._rest_state())
