@@ -75,6 +75,7 @@ ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
     "local_knowledge_control": {"required": ["action"], "optional": ["path", "query"], "permission": None},
     "search_local_files": {"required": ["query"], "optional": ["folder", "max_results"], "permission": None},
     "run_safe_python": {"required": ["code"], "optional": ["timeout_seconds"], "permission": None},
+    "skycore_control": {"required": ["action"], "optional": ["goal"], "permission": None},
 }
 
 DANGEROUS_PATTERNS = (

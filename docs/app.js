@@ -153,6 +153,16 @@
 
   // 6. Interactive Capability Theater
   var capabilities = {
+    skycore: {
+      title: 'SkyCore Ultra Mode & Optional Local MCP',
+      desc: 'Toggle autonomous Ultra Mode anytime with Ctrl + Shift + U or voice ("Switch to Ultra Mode"). SkyCore combines Windows UIAutomation + Set-of-Mark visual grounding, non-hijacking background UIA execution, multi-provider AI routing (Gemini, Ollama, OpenAI-compatible, Anthropic), a Floating Working Pill (Pause / Steer / Stop), Human Takeover auto-pause, Double-Esc emergency stop, and an optional disabled-by-default local stdio MCP server.',
+      pills: [
+        { cls: 'pill-cyan', text: 'Ctrl + Shift + U Ultra Mode' },
+        { cls: 'pill-emerald', text: 'Background UIA + SoM Vision' },
+        { cls: 'pill-amber', text: 'Double-Esc Emergency Stop' }
+      ],
+      ref: 'nova/skycore/* · pc_assistant.py · ui.py'
+    },
     copilot: {
       title: 'App-Aware Spotlight, Error Doctor & Snap-to-Solve',
       desc: 'Press Alt + Space anywhere on Windows to get instant 1-click actions tailored to your active app (YouTube, VS Code, Gmail/WhatsApp/Discord, PDFs). Diagnose live screen errors with Error Doctor or drag a box around any Math, Code, or MCQ problem with Snap-to-Solve for step-by-step explanations.',
@@ -236,6 +246,11 @@
   };
 
   var capVisuals = {
+    skycore:
+      '<div class="cap-viz cap-viz-automation" aria-hidden="true">' +
+        '<div class="viz-pill-row"><span>⚡ SkyCore Ultra</span><span>UIA + SoM</span><span>Double-Esc Safe</span></div>' +
+        '<div class="viz-flow"><span>Observe</span><em>&rarr;</em><span>Plan (Multi-AI)</span><em>&rarr;</em><span>Safety Gate</span><em>&rarr;</em><span>Act &amp; Verify</span></div>' +
+      '</div>',
     copilot:
       '<div class="cap-viz cap-viz-copilot" aria-hidden="true">' +
         '<svg viewBox="0 0 360 150" fill="none" xmlns="http://www.w3.org/2000/svg">' +

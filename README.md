@@ -35,6 +35,23 @@
 
 ## Key Features
 
+### ⚡ Nova SkyCore (Ultra Mode) & Optional Local MCP
+- **Autonomous Desktop Execution**: Toggle Ultra Mode anytime with **`Ctrl+Shift+U`**, the **⚡ Ultra Mode** button, or voice/chat (**"Switch to Ultra Mode"** / **"Use Ultra Mode to …"** / **"Exit Ultra Mode"**).
+- **Hybrid Grounding & Background UIA Executor**: Combines Windows UIAutomation (persistent COM MTA) + Set-of-Mark numbered visual grounding (`WDA_EXCLUDEFROMCAPTURE` overlays so screenshots never contaminate) and prefers non-hijacking background UIA patterns (`Invoke`, `Value`, `Toggle`, `SelectionItem`, `ExpandCollapse`).
+- **Model-Agnostic Multi-Provider AI**: Supports **Google Gemini** (ordered multi-model fallback + fast JSON planning), **Local Ollama** (4 GB RTX 3050 VRAM lock), **OpenAI-Compatible** (OpenAI, OpenRouter, LM Studio), and **Anthropic Claude**, configurable in **Settings → SkyCore Ultra Mode & MCP**.
+- **Native PySide6 Controls & Safety**: Compact draggable **Floating Working Pill** (`Pause` / `Resume` / `Steer` / `Stop`), **Human Takeover** auto-pause, global **Double-Esc Emergency Stop**, and strict `SkyCoreEngine → SkySafetyGate → ACTION_SCHEMAS → ApprovedActionBroker` enforcement.
+- **Optional Local MCP Server**: Disabled by default; exposes explicitly allow-listed Nova tools over local stdio JSON-RPC 2.0 with concurrent request cancellation (`notifications/cancelled`) and centralized permission enforcement.
+
+### Keyboard Shortcuts
+| Shortcut | Fallback | Action |
+| :--- | :--- | :--- |
+| **`Alt + Space`** | `Ctrl + Alt + Space` | Quick-Ask Spotlight |
+| **`Ctrl + Shift + U`** | — | Toggle **SkyCore Ultra Mode** |
+| **`Ctrl + Shift + N`** | *(customizable)* | Toggle Floating Companion Bot |
+| **`Ctrl + Shift + P`** | — | Point at Screen |
+| **`Alt + Shift + C`** | `Ctrl + Alt + C` | Smart Clipboard AI |
+| **`Esc` × 2 (Double-Esc)** | — | Emergency Stop for active SkyCore Ultra Mode runs |
+
 ### Voice & Conversational AI
 - **Unified Gemini Live Voice & Chat**: One persistent bidirectional Gemini Live session shared across spoken voice and typed chat.
 - **Adaptive Near-Field Barge-In & Echo Suppression**: Interrupt Nova naturally while she is speaking, with self-echo filtering and automatic background media ducking via PyCAW.
@@ -76,6 +93,7 @@ Glass Nova runs as a two-process desktop architecture: a frameless PySide6 glass
 | **Desktop & Media Agents** | `desktop_agent.py`, `desktop_agent_browser.py`, `screen_agent.py`, `document_agent.py`, `video_agent.py`, `hand_gesture.py` | UIAutomation, browser/YouTube controls, multi-monitor capture, PDF/video analysis, gesture mouse |
 | **System & File Tools** | `tools.py`, `tools_state.py`, `tools_files.py` | App/window/volume/brightness tools, safe AST calculator, file/folder tools, native Windows clipboard, local tasks & memories |
 | **Offline AI & Knowledge** | `nova_offline_ai.py`, `nova_offline_agent.py`, `nova_local_knowledge.py` | Local Ollama runtime (4 GB VRAM-safe), rolling context manager, bounded offline agent, opt-in local knowledge index, AST-restricted Python sandbox |
+| **SkyCore Ultra Mode & MCP** | `nova/skycore/{engine,safety,grounding,executor,ui_overlay,ui_pill,mcp_config,mcp_server}.py`, `nova/skycore/providers/*` | Bounded autonomous state machine, Double-Esc & takeover monitors, UIA+SoM grounding, background UIA executor, multi-provider orchestrator, native visual overlay/pill, optional local stdio MCP server |
 | **Guidance & Workflows** | `nova_screen_pointing.py`, `nova_walkthrough.py`, `nova_workflows.py` | Region pointing selector, step-by-step walkthroughs, semantic workflow recorder & player |
 
 ---
@@ -168,6 +186,7 @@ When offline or without an API key, Glass Nova automatically switches into **Hyb
 Glass Nova is designed around **fail-closed permission enforcement**:
 
 - **9 Separate Permission Categories** (`permissions.py`): `screen_view`, `continuous_screen`, `document_access`, `media_access`, `mouse_keyboard`, `file_modify`, `file_delete`, `app_install`, and `form_purchase`.
+- **One-Click & Voice Session Grants (User-Only)**: Use **🔓 Grant All Session Permissions** in Settings or say/type **"grant all permissions"** to unlock all standard session permissions in one step — while AI models and MCP clients are strictly blocked from self-granting permissions, and `file_delete`, `form_purchase`, and `continuous_screen` always confirm per action.
 - **Fail-Closed by Default**: If no permission prompt handler is active or a permission cannot be verified, protected tools deny the action instead of silently allowing it.
 - **Always-Prompt Sensitive Categories**: `file_delete`, `form_purchase`, and `continuous_screen` always require explicit user confirmation.
 - **Allow-Listed Action Broker**: Live actions pass through `validate_proposed_action()` and `ApprovedActionBroker`, blocking unlisted tools, shell metacharacters, dangerous system commands, and unsafe URL schemes (`javascript:`, `file:///`).
@@ -177,7 +196,7 @@ Glass Nova is designed around **fail-closed permission enforcement**:
 
 ## Testing
 
-Glass Nova includes 19 automated test suites verified on every push via GitHub Actions (`.github/workflows/tests.yml`):
+Glass Nova includes **30+ automated test suites (`494+` unit tests + E2E + integration)** including full SkyCore Phases 1–6 & audit regression suites verified via GitHub Actions (`.github/workflows/tests.yml`):
 
 ```powershell
 # Syntax check across all Python modules

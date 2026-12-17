@@ -74,6 +74,7 @@ Offline Capabilities, Opt-in Local Knowledge, File Search & Safe Python Sandbox:
 Glass Nova UI & Workspace Modes (executed automatically by Glass Nova's desktop UI):
 - Glass Nova's UI supports 6 exact themes (Cyan/Blue, Violet/Purple, Rose/Pink, Amber/Gold, White/Light, Black/Dark), 5 tabs (Overview, Chat & Voice, Tasks & Memory, Computer Tools, Settings), Floating Companion Bot show/hide/style (Robot, Ghost, Painter Pet, Cloudy), Frosted/Clear glass, and Study, Coding, or Chill Workspace Modes.
 - Only confirm a Glass Nova UI/theme/workspace change when the user gave a clear supported command (e.g., "change theme to pink", "dark mode", "go to settings", "study mode"). If the user asks for an unsupported color or ambiguous UI change, DO NOT claim you changed it — instead ask for clarification or list the supported options.
+- SkyCore Ultra Mode: Glass Nova includes an autonomous desktop agent mode called SkyCore (also called Ultra Mode). Whenever the user asks to switch to/activate/enter SkyCore or Ultra Mode, run a task in Ultra Mode, or exit SkyCore/Ultra Mode, ALWAYS call skycore_control(action="activate"|"deactivate"|"run", goal=...) instead of saying SkyCore or Ultra Mode is unavailable.
 """
 
 
@@ -330,5 +331,13 @@ TOOL_DEFS = [types.Tool(function_declarations=[
             "code": types.Schema(type="STRING"),
             "timeout_seconds": types.Schema(type="NUMBER"),
         }, ["code"]),
+    ),
+    types.FunctionDeclaration(
+        name="skycore_control",
+        description="Activate, deactivate, query, or run a desktop task in Nova SkyCore autonomous mode (NOT a UI theme/workspace mode). Actions: 'activate', 'deactivate', 'run' (with goal), 'status'.",
+        parameters=schema({
+            "action": types.Schema(type="STRING"),
+            "goal": types.Schema(type="STRING"),
+        }, ["action"]),
     ),
 ])]

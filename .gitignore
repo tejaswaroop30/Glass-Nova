@@ -25,3 +25,11 @@ _backup_pre_nus/
 def print_board(board).txt
 requirements(2).txt
 tc_tac_toe.py
+
+# Playwright
+node_modules/
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/

@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer, QSettings, QPointF, QRectF, QPoint, QEvent, Signal, QObject, QThread, QPropertyAnimation, QVariantAnimation, QEasingCurve, QAbstractAnimation
 from PySide6.QtGui import QColor as C, QPainter, QPen, QBrush, QRadialGradient, QLinearGradient, QPainterPath, QCursor, QGuiApplication, QIcon, QPixmap, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
-                               QGridLayout, QStackedWidget, QTextEdit, QLineEdit, QMessageBox, QInputDialog, QSlider, QSizeGrip, QMenu, QSystemTrayIcon, QDialog, QListWidget, QListWidgetItem, QScrollArea, QComboBox, QFileDialog, QProgressBar)
+                               QGridLayout, QStackedWidget, QTextEdit, QLineEdit, QMessageBox, QInputDialog, QSlider, QSizeGrip, QMenu, QSystemTrayIcon, QDialog, QListWidget, QListWidgetItem, QScrollArea, QComboBox, QCheckBox, QFileDialog, QProgressBar)
 from permissions import CATEGORIES, PermissionManager
 from wake_word import WakeWordListener
 from nova_companion_bridge import CompanionBridge
@@ -164,6 +164,9 @@ class Nova(QMainWindow):
         self._active_region_selector = None
         self._saved_workflows_cache = []
         self._workflow_recording = False
+        self._skycore_state = {'state': 'IDLE', 'active': False}
+        self._skycore_overlay = None
+        self._skycore_pill = None
         self._orb_state_sig.connect(self.set_orb_state)
         self.screen_pointing_service = ScreenPointingService(
             request_screen_permission=self._request_local_screen_permission,
@@ -308,6 +311,9 @@ class Nova(QMainWindow):
         self._clipboard_shortcut = QShortcut(QKeySequence('Alt+Shift+C'), self)
         self._clipboard_shortcut.setContext(Qt.ApplicationShortcut)
         self._clipboard_shortcut.activated.connect(self.open_smart_clipboard_ai)
+        self._ultra_shortcut = QShortcut(QKeySequence('Ctrl+Shift+U'), self)
+        self._ultra_shortcut.setContext(Qt.ApplicationShortcut)
+        self._ultra_shortcut.activated.connect(self.toggle_skycore_ultra_mode)
         self._global_hotkeys_registered = False
         self._register_lifecycle_components()
         QTimer.singleShot(300, self._register_win32_global_hotkeys)
@@ -626,10 +632,13 @@ class Nova(QMainWindow):
         self.chat_stop_speak_btn.setToolTip('Immediately stop Nova from speaking right now without disabling future spoken replies')
         self.chat_mode_btn = self.button('💬  Text Mode', self.toggle_text_voice_mode)
         self.chat_mode_btn.setToolTip('Quick shortcut to switch between Text-Only Mode (Mic OFF, Voice OFF) and Voice Mode (Mic ON, Voice ON)')
+        self.chat_ultra_btn = self.button('⚡  Ultra Mode: OFF', self.toggle_skycore_ultra_mode)
+        self.chat_ultra_btn.setToolTip('Switch between Basic Nova and SkyCore Ultra Mode (faster autonomous desktop mode, single-voice handoff)')
         qbar.addWidget(self.chat_mic_btn)
         qbar.addWidget(self.chat_voice_btn)
         qbar.addWidget(self.chat_stop_speak_btn)
         qbar.addWidget(self.chat_mode_btn)
+        qbar.addWidget(self.chat_ultra_btn)
         qbar.addStretch(1)
         p.addLayout(qbar)
 
@@ -1209,9 +1218,49 @@ class Nova(QMainWindow):
         sec_box, sec_v = self.panel('Security & Permissions', 'Manage active session permissions for visual screen and desktop controls.')
         self.perm_status_lbl = QLabel(self._get_permissions_summary()); self.perm_status_lbl.setObjectName('muted'); self.perm_status_lbl.setWordWrap(True)
         sec_v.addWidget(self.perm_status_lbl)
+        perm_btn_row = QHBoxLayout(); perm_btn_row.setSpacing(8)
+        self.grant_all_btn = self.button('🔓  Grant All Session Permissions', self.grant_all_permissions)
         self.revoke_btn = self.button('🔒  Revoke All Active Permissions', self.revoke_all_permissions)
-        sec_v.addWidget(self.revoke_btn)
+        perm_btn_row.addWidget(self.grant_all_btn, 1)
+        perm_btn_row.addWidget(self.revoke_btn, 1)
+        sec_v.addLayout(perm_btn_row)
         pv.addWidget(sec_box)
+
+        # SkyCore Ultra Mode & Local MCP Settings section
+        sc_box, sc_v = self.panel(
+            'SkyCore Ultra Mode & MCP',
+            'Configure autonomous Ultra Mode AI provider, global shortcut (Ctrl + Shift + U), and optional local MCP server (disabled by default).',
+        )
+        self.skycore_settings_status_lbl = QLabel('Shortcut: Ctrl + Shift + U (Toggle Ultra Mode) • Double-Esc (Emergency Stop)')
+        self.skycore_settings_status_lbl.setObjectName('muted')
+        self.skycore_settings_status_lbl.setWordWrap(True)
+        sc_v.addWidget(self.skycore_settings_status_lbl)
+
+        sc_prov_row = QHBoxLayout(); sc_prov_row.setSpacing(8)
+        sc_prov_lbl = QLabel('Default AI Provider:'); sc_prov_lbl.setObjectName('muted')
+        self.skycore_provider_combo = QComboBox()
+        self.skycore_provider_combo.addItem('Google Gemini (gemini)', 'gemini')
+        self.skycore_provider_combo.addItem('Local Ollama (ollama)', 'ollama')
+        self.skycore_provider_combo.addItem('OpenAI-Compatible (openai_compat)', 'openai_compat')
+        self.skycore_provider_combo.addItem('Anthropic Claude (anthropic)', 'anthropic')
+        self.skycore_provider_save_btn = self.button('Save Provider', self._save_skycore_provider_setting)
+        self.skycore_refresh_btn = self.button('Refresh', self._refresh_skycore_settings)
+        sc_prov_row.addWidget(sc_prov_lbl)
+        sc_prov_row.addWidget(self.skycore_provider_combo, 1)
+        sc_prov_row.addWidget(self.skycore_provider_save_btn)
+        sc_prov_row.addWidget(self.skycore_refresh_btn)
+        sc_v.addLayout(sc_prov_row)
+
+        self.skycore_mcp_toggle = QCheckBox('Enable Optional Local MCP Server (stdio, disabled by default)')
+        self.skycore_mcp_toggle.setChecked(False)
+        self.skycore_mcp_toggle.toggled.connect(self._on_skycore_mcp_toggled)
+        sc_v.addWidget(self.skycore_mcp_toggle)
+
+        self.skycore_mcp_tools_lbl = QLabel('MCP Status: Disabled • Exposed tools load on Refresh.')
+        self.skycore_mcp_tools_lbl.setObjectName('muted')
+        self.skycore_mcp_tools_lbl.setWordWrap(True)
+        sc_v.addWidget(self.skycore_mcp_tools_lbl)
+        pv.addWidget(sc_box)
 
         # Software Updates section (verified one-click GitHub Releases updater)
         upd_box, upd_v = self.panel(
@@ -1630,6 +1679,8 @@ class Nova(QMainWindow):
                         self.tray_clipboard_act.setText('📋 Smart Clipboard AI (Ctrl + Alt + C)')
                     if hasattr(self, 'clipboard_ai_btn') and self.clipboard_ai_btn is not None:
                         self.clipboard_ai_btn.setText('📋  Smart Clipboard AI (Ctrl + Alt + C)')
+            # ID 9005: Toggle SkyCore Ultra Mode — Ctrl + Shift + U (0x4006, 0x55)
+            r5 = bool(user32.RegisterHotKey(hwnd, 9005, 0x4006, 0x55))
             # Prevent double-triggering when the main window is focused and Win32 global hotkeys are active
             if hasattr(self, '_companion_shortcut') and self._companion_shortcut is not None:
                 self._companion_shortcut.setEnabled(not r1)
@@ -1639,7 +1690,9 @@ class Nova(QMainWindow):
                 self._spotlight_shortcut.setEnabled(not r3)
             if hasattr(self, '_clipboard_shortcut') and self._clipboard_shortcut is not None:
                 self._clipboard_shortcut.setEnabled(not r4)
-            self._global_hotkeys_registered = r1 or r2 or r3 or r4
+            if hasattr(self, '_ultra_shortcut') and self._ultra_shortcut is not None:
+                self._ultra_shortcut.setEnabled(not r5)
+            self._global_hotkeys_registered = r1 or r2 or r3 or r4 or r5
         except Exception:
             pass
 
@@ -1654,6 +1707,7 @@ class Nova(QMainWindow):
             user32.UnregisterHotKey(hwnd, 9002)
             user32.UnregisterHotKey(hwnd, 9003)
             user32.UnregisterHotKey(hwnd, 9004)
+            user32.UnregisterHotKey(hwnd, 9005)
         except Exception:
             pass
         self._global_hotkeys_registered = False
@@ -1677,6 +1731,9 @@ class Nova(QMainWindow):
                         return True, 0
                     elif hk_id == 9004:
                         QTimer.singleShot(0, self.open_smart_clipboard_ai)
+                        return True, 0
+                    elif hk_id == 9005:
+                        QTimer.singleShot(0, self.toggle_skycore_ultra_mode)
                         return True, 0
             except Exception:
                 pass
@@ -1702,6 +1759,10 @@ class Nova(QMainWindow):
             return
         self._quitting = True
         self._force_quit = True
+        try:
+            self._close_skycore_visuals()
+        except Exception:
+            pass
         try:
             self.hide()
         except Exception:
@@ -2057,6 +2118,18 @@ class Nova(QMainWindow):
         self.append_log(f'[Permission] {cat} -> {decision}')
         self._refresh_perms_ui()
         return decision
+
+    def grant_all_permissions(self):
+        from nova.permissions import ALWAYS_PROMPT_CATEGORIES
+        self.send_cmd(cmd='perm_grant', category='all')
+        pm = PermissionManager()
+        granted = []
+        for cat in CATEGORIES.keys():
+            if cat not in ALWAYS_PROMPT_CATEGORIES:
+                pm.grant_session(cat)
+                granted.append(cat)
+        self.append_log(f'[Permission] Granted all standard session permissions ({len(granted)} categories). High-risk actions still confirm per action.')
+        self._refresh_perms_ui()
 
     def revoke_all_permissions(self):
         self.send_cmd(cmd='perm_revoke', category='all')
@@ -2550,6 +2623,14 @@ class Nova(QMainWindow):
                 outcome = ev.get('outcome', {})
                 self.append_log(f"[Workflow Replay] Finished '{wf_name}': {outcome}")
                 self._ui_refresh_workflows()
+        elif t == 'skycore_state':
+            self._on_skycore_state_event(ev)
+        elif t == 'skycore_overlay':
+            self._on_skycore_overlay_event(ev)
+        elif t == 'skycore_providers':
+            self._on_skycore_providers_event(ev)
+        elif t == 'skycore_mcp_status':
+            self._on_skycore_mcp_status_event(ev)
         elif t == 'log': self.append_log(text)
         elif t == 'error':
             self.append_log(text); self._chat_error(text)
@@ -2561,6 +2642,170 @@ class Nova(QMainWindow):
             if hasattr(self, 'spotlight') and self.spotlight is not None and (self.spotlight.isVisible() or getattr(self, '_spotlight_turn_active', False)):
                 self.spotlight.show_error(text)
             self._spotlight_turn_active = False
+    def _ensure_skycore_visuals(self):
+        """Lazily create the native PySide6 SkyCore annotation overlay and floating working pill."""
+        if getattr(self, '_skycore_overlay', None) is None:
+            try:
+                from nova.skycore.ui_overlay import SkyCoreAnnotationOverlay
+                self._skycore_overlay = SkyCoreAnnotationOverlay()
+            except Exception:
+                self._skycore_overlay = None
+        if getattr(self, '_skycore_pill', None) is None:
+            try:
+                from nova.skycore.ui_pill import SkyCoreWorkingPill
+                pill = SkyCoreWorkingPill()
+                pill.pause_requested.connect(lambda: self.skycore_pause('Paused from Floating Pill.'))
+                pill.resume_requested.connect(lambda instr: self.skycore_resume(instr))
+                pill.steer_requested.connect(lambda instr: self.skycore_steer(instr))
+                pill.abort_requested.connect(lambda: self.skycore_abort('Stopped from Floating Pill.'))
+                self._skycore_pill = pill
+            except Exception:
+                self._skycore_pill = None
+
+    def _close_skycore_visuals(self):
+        if getattr(self, '_skycore_overlay', None) is not None:
+            try:
+                self._skycore_overlay.clear_and_hide()
+                self._skycore_overlay.close()
+            except Exception:
+                pass
+        if getattr(self, '_skycore_pill', None) is not None:
+            try:
+                self._skycore_pill.hide()
+                self._skycore_pill.close()
+            except Exception:
+                pass
+
+    def _on_skycore_overlay_event(self, ev: dict):
+        """Handle @@NOVA@@ skycore_overlay IPC updates for Set-of-Mark highlights."""
+        self._ensure_skycore_visuals()
+        if getattr(self, '_skycore_overlay', None) is not None:
+            try:
+                self._skycore_overlay.handle_overlay_event(ev)
+            except Exception:
+                pass
+
+    def _on_skycore_state_event(self, ev: dict):
+        """Handle @@NOVA@@ skycore_state IPC updates from pc_assistant.py."""
+        self._skycore_state = dict(ev)
+        st = str(ev.get('state') or 'IDLE').upper()
+        msg = str(ev.get('last_message') or '').strip()
+        if st in ('PLANNING', 'OBSERVING', 'VERIFYING'):
+            self.set_orb_state('thinking')
+        elif st == 'ACTING':
+            self.set_orb_state('executing')
+        elif st == 'PAUSED':
+            self.set_orb_state('paused')
+        elif st in ('COMPLETED', 'ABORTED', 'IDLE'):
+            self.set_orb_state('listening' if self.mic_on else 'idle')
+        if st != 'IDLE' or getattr(self, '_skycore_pill', None) is not None or getattr(self, '_skycore_overlay', None) is not None:
+            self._ensure_skycore_visuals()
+            if getattr(self, '_skycore_overlay', None) is not None:
+                try:
+                    self._skycore_overlay.handle_skycore_state(ev)
+                except Exception:
+                    pass
+            if getattr(self, '_skycore_pill', None) is not None:
+                try:
+                    self._skycore_pill.update_state(ev)
+                except Exception:
+                    pass
+        if msg:
+            self.append_log(f"[SkyCore • {st}] {msg}")
+        self._sync_ultra_mode_button(st not in ('IDLE',))
+
+    def _sync_ultra_mode_button(self, active: bool):
+        btn = getattr(self, 'chat_ultra_btn', None)
+        if btn is not None:
+            btn.setText('⚡  Ultra Mode: ON' if active else '⚡  Ultra Mode: OFF')
+
+    def _refresh_skycore_settings(self):
+        if self.ensure_backend():
+            self.send_cmd(cmd='skycore_providers')
+            self.send_cmd(cmd='skycore_mcp_status')
+
+    def _save_skycore_provider_setting(self):
+        combo = getattr(self, 'skycore_provider_combo', None)
+        if combo is None:
+            return
+        prov_id = str(combo.currentData() or 'gemini').strip()
+        if self.ensure_backend():
+            self.send_cmd(cmd='skycore_provider_config', default_provider=prov_id)
+            self.append_log(f'[SkyCore] Default AI provider set to {prov_id}.')
+
+    def _on_skycore_mcp_toggled(self, checked: bool):
+        if getattr(self, '_syncing_skycore_mcp_ui', False):
+            return
+        if self.ensure_backend():
+            self.send_cmd(cmd='skycore_mcp_config', enabled=bool(checked))
+
+    def _on_skycore_providers_event(self, ev: dict):
+        default_p = str(ev.get('default_provider') or 'gemini').strip()
+        mode = str(ev.get('mode') or 'hybrid').strip()
+        providers = ev.get('providers') or []
+        combo = getattr(self, 'skycore_provider_combo', None)
+        if combo is not None:
+            idx = combo.findData(default_p)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        lbl = getattr(self, 'skycore_settings_status_lbl', None)
+        if lbl is not None:
+            names = [str(p.get('provider_id') or '') for p in providers if isinstance(p, dict)]
+            lbl.setText(
+                f"Mode: {mode.capitalize()} • Default: {default_p} • Registered: {', '.join(names) or 'none'} "
+                f"• Shortcut: Ctrl + Shift + U"
+            )
+
+    def _on_skycore_mcp_status_event(self, ev: dict):
+        enabled = bool(ev.get('enabled', False))
+        exposed = list(ev.get('exposed_tools') or [])
+        chk = getattr(self, 'skycore_mcp_toggle', None)
+        if chk is not None:
+            self._syncing_skycore_mcp_ui = True
+            try:
+                chk.setChecked(enabled)
+            finally:
+                self._syncing_skycore_mcp_ui = False
+        lbl = getattr(self, 'skycore_mcp_tools_lbl', None)
+        if lbl is not None:
+            state_txt = 'Enabled (local stdio)' if enabled else 'Disabled (default)'
+            tools_txt = ', '.join(exposed) if exposed else 'none'
+            lbl.setText(f'MCP Status: {state_txt} • Exposed tools ({len(exposed)}): {tools_txt}')
+
+    def toggle_skycore_ultra_mode(self):
+        """One-click toggle between Basic Nova and SkyCore Ultra Mode."""
+        st = str((getattr(self, '_skycore_state', {}) or {}).get('state') or 'IDLE').upper()
+        want_on = st == 'IDLE'
+        if self.ensure_backend():
+            self.send_cmd(cmd='skycore_toggle_mode', active=want_on)
+
+    def skycore_start(self, goal: str, actions: list | None = None, max_steps: int = 15):
+        if self.ensure_backend():
+            act_list = list(actions or [])
+            self.send_cmd(
+                cmd='skycore_start',
+                goal=str(goal or ''),
+                actions=act_list,
+                max_steps=int(max_steps),
+                use_model_planner=not bool(act_list),
+            )
+
+    def skycore_pause(self, reason: str = 'Paused by user.'):
+        if self.backend_running():
+            self.send_cmd(cmd='skycore_pause', reason=str(reason or ''))
+
+    def skycore_resume(self, instruction: str = ''):
+        if self.backend_running():
+            self.send_cmd(cmd='skycore_resume', instruction=str(instruction or ''))
+
+    def skycore_steer(self, instruction: str):
+        if self.backend_running() and str(instruction or '').strip():
+            self.send_cmd(cmd='skycore_steer', instruction=str(instruction).strip())
+
+    def skycore_abort(self, reason: str = 'Aborted by user.'):
+        if self.backend_running():
+            self.send_cmd(cmd='skycore_abort', reason=str(reason or ''))
+
     def append_log(self, text): self.activity.append(text.rstrip()); self.log.append(text.rstrip())
     def _backend_error(self, err):
         if err == QProcess.FailedToStart:
@@ -2571,6 +2816,20 @@ class Nova(QMainWindow):
         if self._out_raw.strip(): self._handle_line(self._out_raw.decode('utf-8', 'replace').strip()); self._out_raw = b''
         crashed = not self._stopping and not self._fatal_shown and code not in (0, None)
         self.backend_state, self.mic_on, self.mic_starting, self._awaiting_reply = 'stopped', False, False, False; self._pending.clear()
+        self._skycore_state = {'state': 'IDLE', 'active': False}
+        self._sync_ultra_mode_button(False)
+        if getattr(self, '_skycore_overlay', None) is not None:
+            try:
+                self._skycore_overlay.clear_and_hide()
+            except Exception:
+                pass
+        if getattr(self, '_skycore_pill', None) is not None:
+            try:
+                if hasattr(self._skycore_pill, '_hide_timer'):
+                    self._skycore_pill._hide_timer.stop()
+                self._skycore_pill.update_state(self._skycore_state)
+            except Exception:
+                pass
         if getattr(self, '_active_wf_confirm_dlg', None) is not None:
             try:
                 self._active_wf_confirm_dlg.reject()

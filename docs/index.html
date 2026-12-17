@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Glass Nova — Cinematic Windows AI Desktop Assistant</title>
-  <meta name="description" content="Glass Nova is an open-source Windows 10/11 AI desktop assistant with Online Gemini Live, Offline Ollama &amp; Vosk voice, fail-closed permissions, and 4 animated desktop companions.">
+  <meta name="description" content="Glass Nova is an open-source Windows 10/11 AI desktop assistant with SkyCore Ultra Mode, Online Gemini Live, Offline Ollama &amp; Vosk voice, Multi-Provider AI, fail-closed permissions, and 4 animated desktop companions.">
   <meta name="robots" content="index, follow">
   <meta name="theme-color" content="#040509">
   <link rel="canonical" href="https://tejaswaroop30.github.io/Glass-Nova/">
@@ -207,7 +207,7 @@
             </h1>
 
             <p class="lead">
-              Glass Nova is an open-source Python &amp; PySide6 AI desktop co-pilot for Windows 10 and 11. Press <code>Alt + Space</code> for App-Aware Spotlight, fix screen errors in one click, snap-to-solve questions, capture live lecture notes, or run 100% offline 0 ms commands, Vosk voice, and local Ollama AI — all guarded by fail-closed permissions.
+              Glass Nova is an open-source Python &amp; PySide6 AI desktop co-pilot for Windows 10 and 11. Press <code>Ctrl + Shift + U</code> for <strong>SkyCore Ultra Mode</strong> (autonomous Set-of-Mark UIA execution with a Floating Working Pill, Multi-Provider AI, and Double-Esc emergency stop), press <code>Alt + Space</code> for App-Aware Spotlight, or run 100% offline 0 ms commands, Vosk voice, and local Ollama AI — all guarded by fail-closed permissions.
             </p>
 
             <div class="hero-cta">
@@ -217,16 +217,16 @@
 
             <div class="hero-metrics">
               <div class="hero-metric">
-                <strong>Online · Offline · Hybrid</strong>
-                <span>Gemini Live + Ollama + 0 ms local</span>
+                <strong>SkyCore Ultra Mode</strong>
+                <span>Autonomous UIA · Multi-Provider AI · Double-Esc</span>
               </div>
               <div class="hero-metric">
                 <strong>9 Permission Gates</strong>
-                <span>Fail-closed; no AI self-grants</span>
+                <span>Fail-closed · 1-Click Grant/Revoke · No AI self-grants</span>
               </div>
               <div class="hero-metric">
-                <strong>4 Desktop Companions</strong>
-                <span>Animated PySide6 overlays</span>
+                <strong>Online · Offline · Hybrid</strong>
+                <span>Gemini Live + Ollama + Vosk + Local MCP</span>
               </div>
             </div>
           </div>
@@ -481,42 +481,46 @@
       <div class="container">
         <div class="scene-intro reveal">
           <div class="scene-kicker"><span class="idx">04</span> Capabilities</div>
-          <h2 data-kinetic>Eight verified desktop disciplines, backed by real code.</h2>
+          <h2 data-kinetic>Nine verified desktop disciplines, backed by real code.</h2>
           <p>Select any capability to see its live visual architecture, online/offline path, required permission gates, and actual Python modules.</p>
         </div>
 
         <div class="theater-grid">
           <div class="chapter-rail reveal" role="tablist" aria-label="Verified Glass Nova Capabilities">
-            <button class="chapter-btn" type="button" role="tab" data-cap="copilot" aria-selected="true">
+            <button class="chapter-btn" type="button" role="tab" data-cap="skycore" aria-selected="true">
               <span class="num">01</span>
+              <span><strong>SkyCore Ultra Mode &amp; Local MCP</strong></span>
+            </button>
+            <button class="chapter-btn" type="button" role="tab" data-cap="copilot" aria-selected="false">
+              <span class="num">02</span>
               <span><strong>App-Aware Spotlight, Error Doctor &amp; Snap-to-Solve</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="workspace" aria-selected="false">
-              <span class="num">02</span>
+              <span class="num">03</span>
               <span><strong>Workspace Modes, Focus Timer &amp; Live Lecture</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="screen" aria-selected="false">
-              <span class="num">03</span>
+              <span class="num">04</span>
               <span><strong>Screen Inspection &amp; Point at Screen</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="automation" aria-selected="false">
-              <span class="num">04</span>
+              <span class="num">05</span>
               <span><strong>Verified Desktop &amp; Browser Automation</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="media" aria-selected="false">
-              <span class="num">05</span>
+              <span class="num">06</span>
               <span><strong>Document, PDF &amp; Video Analysis</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="knowledge" aria-selected="false">
-              <span class="num">06</span>
+              <span class="num">07</span>
               <span><strong>Opt-in Local Knowledge &amp; Safe Python</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="workflows" aria-selected="false">
-              <span class="num">07</span>
+              <span class="num">08</span>
               <span><strong>Guided Walkthroughs &amp; Modular Workflows</strong></span>
             </button>
             <button class="chapter-btn" type="button" role="tab" data-cap="gestures" aria-selected="false">
-              <span class="num">08</span>
+              <span class="num">09</span>
               <span><strong>Hand-Gesture Mouse &amp; Clean Lifecycle</strong></span>
             </button>
           </div>
@@ -525,19 +529,19 @@
             <div class="cap-visual-stage" id="cap-visual"></div>
             <div>
               <div class="meta-pills" id="cap-pills" style="margin-bottom:18px;">
-                <span class="pill pill-cyan">Alt + Space Spotlight</span>
-                <span class="pill pill-emerald">1-Click Error Doctor</span>
-                <span class="pill pill-violet">Snap-to-Solve Region</span>
+                <span class="pill pill-cyan">Ctrl + Shift + U Ultra Mode</span>
+                <span class="pill pill-emerald">Background UIA + SoM Vision</span>
+                <span class="pill pill-amber">Double-Esc Emergency Stop</span>
               </div>
-              <h3 id="cap-title" style="font-size:1.5rem; margin-bottom:14px;">App-Aware Spotlight, Error Doctor &amp; Snap-to-Solve</h3>
+              <h3 id="cap-title" style="font-size:1.5rem; margin-bottom:14px;">SkyCore Ultra Mode &amp; Optional Local MCP</h3>
               <p id="cap-desc" style="color:var(--text-muted); font-size:0.98rem; margin:0;">
-                Press Alt + Space anywhere on Windows to get instant 1-click actions tailored to your active app (YouTube, VS Code, Gmail/WhatsApp/Discord, PDFs). Diagnose live screen errors with Error Doctor or drag a box around any Math, Code, or MCQ problem with Snap-to-Solve for step-by-step explanations.
+                Toggle autonomous Ultra Mode anytime with Ctrl + Shift + U or voice ("Switch to Ultra Mode"). SkyCore combines Windows UIAutomation + Set-of-Mark visual grounding, non-hijacking background UIA execution, multi-provider AI routing (Gemini, Ollama, OpenAI-compatible, Anthropic), a Floating Working Pill (Pause / Steer / Stop), Human Takeover auto-pause, Double-Esc emergency stop, and an optional disabled-by-default local stdio MCP server.
               </p>
             </div>
 
             <div>
               <div style="font-size:0.74rem; text-transform:uppercase; letter-spacing:0.12em; color:var(--text-dim); margin-bottom:8px;">Verified Repository Modules</div>
-              <div class="code-ref" id="cap-ref">nova_spotlight.py · nova_copilot.py · nova_screen_pointing.py</div>
+              <div class="code-ref" id="cap-ref">nova/skycore/* · pc_assistant.py · ui.py</div>
             </div>
           </div>
         </div>
@@ -716,7 +720,7 @@
             <div class="scene-kicker"><span class="idx">07</span> Privacy &amp; Control</div>
             <h2 data-kinetic>Fail-closed permissions that AI models cannot self-grant.</h2>
             <p style="color:var(--text-muted); margin:0 0 10px;">
-              AI tools can only check status or revoke permissions — never grant them. Tap any of the 9 categories to inspect its rule:
+              AI tools and MCP clients can never grant permissions — only you can approve them (individually or via one-click / voice <em>"Grant all permissions"</em> for standard session access while destructive actions still confirm per action). Tap any of the 9 categories to inspect its rule:
             </p>
 
             <div class="keycap-deck perm-matrix" role="group" aria-label="Nine Glass Nova permission gates">
@@ -800,7 +804,7 @@
           <article class="editorial-panel reveal">
             <h3>Current Status &amp; Limitations</h3>
             <ul class="check-list" style="margin-top:14px;">
-              <li><strong>Published Beta Release (<code>v2.0.0-beta</code>):</strong> Distributed as a Windows Source + One-Click Launcher ZIP (<code>48.52 MB</code>) using official signed Python (avoiding Windows 11 Smart App Control blocks on unsigned <code>.exe</code> files), with a SHA-256 verified 1-click in-app updater, automatic rollback on failure, and <code>392</code> passing automated security &amp; regression tests.</li>
+              <li><strong>Published Beta Release (<code>v2.0.0-beta</code>):</strong> Distributed as a Windows Source + One-Click Launcher ZIP (<code>48.52 MB</code>) using official signed Python (avoiding Windows 11 Smart App Control blocks on unsigned <code>.exe</code> files), with a SHA-256 verified 1-click in-app updater, automatic rollback on failure, and <code>494</code> passing automated security, SkyCore Ultra Mode &amp; regression tests.</li>
               <li><strong>Windows-Only:</strong> Relies on Windows UIAutomation, SAPI TTS, DPAPI encryption, and Win32 APIs.</li>
               <li><strong>Optional Local AI Hardware:</strong> Running Ollama models locally requires sufficient RAM/VRAM; CPU-only fallback is available in Settings.</li>
             </ul>

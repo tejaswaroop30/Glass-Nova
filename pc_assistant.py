@@ -422,6 +422,68 @@ def _ipc_perm_callback(category: str, action_desc: str, details: dict) -> str:
 permissions.set_prompt_callback(_ipc_perm_callback)
 
 
+def parse_bulk_permission_voice_command(text: str) -> str:
+    """Detect explicit direct user requests to grant or revoke all session permissions.
+    Returns 'grant_all', 'revoke_all', or ''. Never invoked by AI model tool calls."""
+    import re
+    raw = str(text or "").strip().lower()
+    if not raw:
+        return ""
+    clean = " ".join(raw.split()).strip(" .,!?;:\"'")
+    clean = re.sub(r"^(?:hey\s+nova|nova)[,\s]+", "", clean).strip()
+    clean = re.sub(r"^(?:please|kindly|can\s+you(?:\s+please)?|could\s+you(?:\s+please)?|would\s+you(?:\s+please)?)[,\s]+", "", clean).strip()
+    _GRANT_ALL = {
+        "grant all permissions",
+        "grant all permission",
+        "grant all session permissions",
+        "give all permissions",
+        "give all permission",
+        "give me all permissions",
+        "give nova all permissions",
+        "give permission for all",
+        "give permissions for all",
+        "allow all permissions",
+        "allow all permission",
+        "enable all permissions",
+        "enable all permission",
+        "unlock all permissions",
+    }
+    _REVOKE_ALL = {
+        "revoke all permissions",
+        "revoke all permission",
+        "revoke all active permissions",
+        "remove all permissions",
+        "clear all permissions",
+        "clear permissions",
+        "disable all permissions",
+    }
+    if clean in _GRANT_ALL:
+        return "grant_all"
+    if clean in _REVOKE_ALL:
+        return "revoke_all"
+    return ""
+
+
+def grant_all_session_permissions_user(source: str = "ui") -> dict:
+    """User-initiated one-step grant of all standard session permissions (excluding ALWAYS_PROMPT high-risk categories)."""
+    targets = [c for c in CATEGORIES.keys() if c not in ALWAYS_PROMPT_CATEGORIES]
+    for t in targets:
+        _user_revoked_categories.discard(t)
+        permissions.grant_session(t)
+    emit("perm_sync", active=permissions.get_status())
+    cats_str = ", ".join(CATEGORIES.get(c, {}).get("title", c) for c in targets)
+    emit("log", text=f"[Permission] User granted all standard session permissions via {source}: {cats_str}.")
+    return {
+        "ok": True,
+        "verified": True,
+        "granted": targets,
+        "message": (
+            f"Granted all standard session permissions ({cats_str}). "
+            "High-risk actions (file deletion, app installs, purchases) still ask before running."
+        ),
+    }
+
+
 def manage_permission(action: str, category: str = "screen_view", scope: str = "session"):
     """
     Manage Nova permissions (status / revoke / UI-confirmed grant).
@@ -996,6 +1058,291 @@ offline_agent = OfflineAgent(
 )
 
 
+def _skycore_confirm_high_risk(sky_action, reason: str) -> bool:
+    """Explicit UI confirmation gate for high-risk SkyCore actions."""
+    return _request_step_approval_from_ui(
+        1,
+        1,
+        sky_action.action,
+        dict(sky_action.arguments or {}),
+        f"[SkyCore High-Risk] {reason} ({sky_action.description or sky_action.action})",
+    )
+
+
+from nova.skycore import (
+    BackgroundUIAExecutor as _BackgroundUIAExecutor,
+    HybridGroundingEngine as _HybridGroundingEngine,
+    ProviderOrchestrator as _ProviderOrchestrator,
+    SkyAction as _SkyAction,
+    SkyCoreEngine as _SkyCoreEngine,
+    SkyCoreModelPlanner as _SkyCoreModelPlanner,
+    SkySafetyGate as _SkySafetyGate,
+    SkyTaskConfig as _SkyTaskConfig,
+    build_default_registry as _build_default_provider_registry,
+    load_mcp_config as _load_skycore_mcp_config,
+    load_provider_config as _load_skycore_provider_config,
+    save_mcp_config as _save_skycore_mcp_config,
+    save_provider_config as _save_skycore_provider_config,
+)
+
+skycore_safety_gate = _SkySafetyGate(
+    broker=live_action_broker,
+    permission_manager=permissions,
+    confirm_high_risk=_skycore_confirm_high_risk,
+)
+skycore_grounding = _HybridGroundingEngine()
+skycore_uia_executor = _BackgroundUIAExecutor(
+    grounding=skycore_grounding,
+    safety_gate=skycore_safety_gate,
+)
+skycore_provider_config = _load_skycore_provider_config()
+skycore_mcp_config = _load_skycore_mcp_config()
+skycore_provider_registry = _build_default_provider_registry(
+    gemini_client=client,
+    ollama_client=offline_ollama,
+    config=skycore_provider_config,
+)
+_skycore_mode_state = {
+    "mode": str(os.environ.get("NOVA_AI_MODE", "hybrid") or "hybrid").strip().lower(),
+    "skycore_active": False,
+    "notify_chat": False,
+}
+skycore_orchestrator = _ProviderOrchestrator(
+    registry=skycore_provider_registry,
+    config=skycore_provider_config,
+    operating_mode_fn=lambda: _skycore_mode_state.get("mode", "hybrid"),
+)
+
+
+def _release_pending_confirmations_on_abort() -> None:
+    """Immediately unblock any pending permission or workflow confirmation dialogs when SkyCore aborts."""
+    try:
+        with _pending_step_approvals_lock:
+            for _rid, info in list(_pending_step_approvals.items()):
+                info["approved"] = False
+                evt = info.get("event")
+                if evt is not None:
+                    evt.set()
+    except Exception:
+        pass
+    try:
+        with _pending_perms_lock:
+            for _rid, info in list(_pending_perms.items()):
+                info["decision"] = "deny"
+                evt = info.get("event")
+                if evt is not None:
+                    evt.set()
+    except Exception:
+        pass
+
+
+def _on_skycore_state_change(snap) -> None:
+    data = snap.to_dict()
+    data["skycore_active"] = bool(_skycore_mode_state.get("skycore_active"))
+    emit("skycore_state", **data)
+    st = str(data.get("state") or "").upper()
+    if st == "ABORTED":
+        _release_pending_confirmations_on_abort()
+    if st in ("COMPLETED", "ABORTED") and _skycore_mode_state.get("notify_chat"):
+        _skycore_mode_state["notify_chat"] = False
+        steps = len(data.get("history") or [])
+        summary = str(data.get("abort_reason") or data.get("last_message") or "").strip()
+        if st == "COMPLETED":
+            reply = f"SkyCore completed '{data.get('goal') or 'task'}' in {steps} step(s). {summary}".strip()
+        else:
+            reply = f"SkyCore stopped '{data.get('goal') or 'task'}': {summary or 'Aborted.'}".strip()
+        emit("model", text=reply)
+        emit("turn_end", interrupted=(st == "ABORTED"))
+        voice_cb = _skycore_mode_state.pop("notify_voice_fn", None)
+        if callable(voice_cb):
+            try:
+                voice_cb(reply)
+            except Exception:
+                pass
+
+
+skycore_engine = _SkyCoreEngine(
+    safety_gate=skycore_safety_gate,
+    on_state_change=_on_skycore_state_change,
+    grounding_engine=skycore_grounding,
+    uia_executor=skycore_uia_executor,
+    on_overlay_event=lambda ev: emit("skycore_overlay", **ev),
+)
+
+
+def parse_skycore_trigger(text: str, skycore_active: bool = False) -> tuple[str, str]:
+    """Classify whether a user utterance switches to/from SkyCore, dispatches a SkyCore goal,
+    or is an ambiguous truncated ASR fragment needing clarification.
+
+    Supports both typed chat and speech/Vosk/Gemini Live transcriptions (punctuation-insensitive
+    and handles spaced 'sky core' / 'skycore'). Never intercepts normal Nova conversation when
+    SkyCore is inactive, and never activates on ambiguous fragments like 'Switch to SkyCo'.
+    Returns (kind, payload) where kind is: 'none', 'activate', 'deactivate', 'run', or 'clarify'.
+    """
+    import re
+
+    raw = str(text or "").strip()
+    if not raw:
+        return "none", ""
+    # Normalize whitespace, punctuation, and spaced voice transcription ("sky core" -> "skycore")
+    norm = " ".join(raw.lower().split())
+    norm = re.sub(r"\bsky\s+core\b", "skycore", norm)
+    clean = norm.strip(" .,!?;:\"'")
+    # Strip optional leading wake phrase and polite prefixes ("hey nova, please switch to skycore mode")
+    clean = re.sub(r"^(?:hey\s+nova|nova)[,\s]+", "", clean).strip()
+    clean = re.sub(r"^(?:please|kindly|can\s+you(?:\s+please)?|could\s+you(?:\s+please)?|would\s+you(?:\s+please)?)[,\s]+", "", clean).strip()
+
+    _ACTIVATE_PHRASES = {
+        "switch to skycore",
+        "switch to skycore mode",
+        "switch to nova skycore",
+        "switch to nova skycore mode",
+        "change to skycore",
+        "change to skycore mode",
+        "activate skycore",
+        "activate skycore mode",
+        "activate nova skycore",
+        "enable skycore",
+        "enable skycore mode",
+        "enter skycore",
+        "enter skycore mode",
+        "start skycore",
+        "start skycore mode",
+        "turn on skycore",
+        "turn on skycore mode",
+        "skycore mode",
+        "switch to ultra mode",
+        "switch to ultra",
+        "change to ultra mode",
+        "change to ultra",
+        "activate ultra mode",
+        "enable ultra mode",
+        "enter ultra mode",
+        "start ultra mode",
+        "turn on ultra mode",
+        "ultra mode",
+        "nova ultra mode",
+    }
+    _DEACTIVATE_PHRASES = {
+        "exit skycore",
+        "exit skycore mode",
+        "leave skycore",
+        "leave skycore mode",
+        "disable skycore",
+        "disable skycore mode",
+        "stop skycore",
+        "stop skycore mode",
+        "turn off skycore",
+        "turn off skycore mode",
+        "exit ultra mode",
+        "exit ultra",
+        "leave ultra mode",
+        "disable ultra mode",
+        "stop ultra mode",
+        "turn off ultra mode",
+        "basic mode",
+        "normal mode",
+        "switch to basic mode",
+        "switch to basic nova",
+        "change to basic mode",
+        "change to basic nova",
+        "return to normal nova",
+        "return to normal nova mode",
+        "return to standard nova",
+        "return to standard nova mode",
+        "return to nova",
+        "return to nova mode",
+        "switch to normal nova",
+        "switch to normal nova mode",
+        "switch to standard nova",
+        "switch to standard nova mode",
+    }
+
+    if clean in _ACTIVATE_PHRASES:
+        return "activate", ""
+    if clean in _DEACTIVATE_PHRASES:
+        return "deactivate", ""
+
+    # Ambiguous truncated ASR fragments (e.g. "Switch to SkyCo.", "Switch to SkyCode") -> ask to repeat, NEVER silently activate
+    if re.match(
+        r"^(?:switch\s+to|change\s+to|activate|enter|enable|start|exit|leave)\s+(?:nova\s+)?(?:sky\s*co|sky\s*cor|sky\s*code|sky\s*corp|sky\s*court|sky\s*cord)(?:\s+mode)?$",
+        clean,
+    ):
+        return "clarify", raw
+
+    # Inline task triggers (e.g. "Use SkyCore to open Notepad", "Use Ultra Mode to click Next")
+    raw_norm = re.sub(r"\bsky\s+core\b", "SkyCore", raw, flags=re.IGNORECASE)
+    raw_norm = re.sub(r"^(?:hey\s+nova|nova)[,\s]+", "", raw_norm, flags=re.IGNORECASE).strip()
+    m = re.match(
+        r"^(?:(?:switch|change)\s+to\s+(?:nova\s+)?(?:skycore|ultra)(?:\s+mode)?|use\s+(?:nova\s+)?(?:skycore|ultra(?:\s+mode)?)\s+to|ask\s+(?:nova\s+)?(?:skycore|ultra(?:\s+mode)?)\s+to|(?:skycore|ultra\s+mode))\s*[:,\-]?\s+(.+)$",
+        raw_norm,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        goal = m.group(1).strip(" .,!?;:")
+        if goal and goal.lower() not in ("mode", "please"):
+            return "run", goal
+
+    if skycore_active:
+        return "run", raw
+    return "none", ""
+
+
+def skycore_control(action: str, goal: str = "") -> dict:
+    """Control Nova SkyCore autonomous mode (activate, deactivate, run, status) from Gemini Live or tools."""
+    act = str(action or "status").strip().lower()
+    if act in ("activate", "enable", "start", "enter"):
+        _skycore_mode_state["skycore_active"] = True
+        emit(
+            "skycore_state",
+            run_id="",
+            goal="SkyCore Autonomous Mode",
+            state="READY",
+            active=True,
+            current_step=0,
+            max_steps=0,
+            last_message="SkyCore active — tell me a desktop task or say 'Exit SkyCore'.",
+        )
+        emit("log", text="[SkyCore Diag] trigger=activate source=tool state=READY")
+        reply = "Switched to Nova SkyCore Ultra Mode. Describe your desktop task, or say 'Exit Ultra Mode' to return to normal Nova."
+        emit("model", text=reply)
+        emit("turn_end", interrupted=False)
+        return {"ok": True, "verified": True, "state": "READY", "message": reply}
+    if act in ("deactivate", "disable", "exit", "stop"):
+        _skycore_mode_state["skycore_active"] = False
+        if skycore_engine.is_active:
+            skycore_engine.abort("Exited SkyCore mode.")
+        emit("skycore_state", run_id="", goal="", state="IDLE", active=False, current_step=0, max_steps=0, last_message="Returned to normal Nova mode.")
+        emit("log", text="[SkyCore Diag] trigger=deactivate source=tool state=IDLE")
+        reply = "Returned to normal Nova mode."
+        emit("model", text=reply)
+        emit("turn_end", interrupted=False)
+        return {"ok": True, "verified": True, "state": "IDLE", "message": reply}
+    if act == "run" and str(goal or "").strip():
+        clean_goal = str(goal).strip()
+        _skycore_mode_state["skycore_active"] = True
+        if skycore_engine.is_active:
+            skycore_engine.steer(clean_goal)
+            reply = f"Sent steering update to SkyCore: {clean_goal}"
+            emit("model", text=reply)
+            emit("turn_end", interrupted=False)
+            return {"ok": True, "verified": True, "message": reply}
+        _skycore_mode_state["notify_chat"] = True
+        sc_planner = _SkyCoreModelPlanner(orchestrator=skycore_orchestrator)
+        skycore_engine.start_task_async(clean_goal, sc_planner, config=_SkyTaskConfig())
+        emit("log", text="[SkyCore Diag] trigger=run source=tool")
+        reply = f"SkyCore started: {clean_goal}"
+        emit("model", text=reply)
+        emit("turn_end", interrupted=False)
+        return {"ok": True, "verified": True, "message": reply}
+    snap = skycore_engine.snapshot().to_dict()
+    return {"ok": True, "verified": True, "skycore_active": bool(_skycore_mode_state.get("skycore_active")), "state": snap.get("state", "IDLE")}
+
+
+TOOLS["skycore_control"] = skycore_control
+live_action_broker.register("skycore_control", skycore_control)
+
+
 def _is_transient_ws_error(exc: Exception) -> bool:
     """Return True if exc is a normal/transient Gemini Live WebSocket disconnect or keepalive timeout."""
     name = type(exc).__name__
@@ -1349,6 +1696,8 @@ class LiveManager:
 
         tc = getattr(response, "tool_call", None)
         if tc and getattr(tc, "function_calls", None):
+            # Always respond to every tool_call (declining non-skycore calls in _run_tool_call while
+            # Ultra Mode is active) so Gemini Live WebSocket never deadlocks waiting for FunctionResponse.
             task = asyncio.create_task(self._run_tool_call(session, tc))
             self.tool_tasks.add(task)
             task.add_done_callback(self.tool_tasks.discard)
@@ -1386,6 +1735,33 @@ class LiveManager:
                     dec = _parse_voice_perm_decision(txt)
                     if dec:
                         _resolve_pending_perm_by_voice(dec, heard=txt)
+                bulk_perm = parse_bulk_permission_voice_command(txt)
+                if bulk_perm == "grant_all":
+                    self._suppress_model_turn_until = max(
+                        float(getattr(self, "_suppress_model_turn_until", 0.0) or 0.0),
+                        time.monotonic() + 3.0,
+                    )
+                    self.player.interrupt()
+                    res_bp = grant_all_session_permissions_user(source="voice")
+                    reply_bp = res_bp["message"]
+                    emit("model", text=reply_bp)
+                    emit("turn_end", interrupted=False)
+                    if self.voice_output:
+                        self._speak_offline_tts(reply_bp)
+                    return
+                if bulk_perm == "revoke_all":
+                    self._suppress_model_turn_until = max(
+                        float(getattr(self, "_suppress_model_turn_until", 0.0) or 0.0),
+                        time.monotonic() + 3.0,
+                    )
+                    self.player.interrupt()
+                    res_bp = manage_permission("revoke", "all")
+                    reply_bp = res_bp["message"]
+                    emit("model", text=reply_bp)
+                    emit("turn_end", interrupted=False)
+                    if self.voice_output:
+                        self._speak_offline_tts(reply_bp)
+                    return
                 vc_hit = match_voice_control_command(txt)
                 if vc_hit is not None:
                     self._suppress_model_turn_until = time.monotonic() + 3.5
@@ -1394,8 +1770,39 @@ class LiveManager:
                     t_vc = asyncio.create_task(self.handle_voice_control_async(vc_hit["control"], from_voice=True))
                     self.tool_tasks.add(t_vc)
                     t_vc.add_done_callback(self.tool_tasks.discard)
+                else:
+                    # Accumulate short chunked live speech transcripts so "Switch to " + "SkyCore" is caught reliably.
+                    # Never pass skycore_active=True on incremental Live chunks (avoids launching 1-word tasks like "Exit");
+                    # while Ultra Mode is active, mic PCM is routed to local Vosk for full-utterance recognition.
+                    now_t = time.monotonic()
+                    if (now_t - float(getattr(self, "_live_skycore_buf_ts", 0.0) or 0.0)) > 2.5:
+                        self._live_skycore_buf = txt
+                    else:
+                        self._live_skycore_buf = (getattr(self, "_live_skycore_buf", "") + " " + txt).strip()
+                    self._live_skycore_buf_ts = now_t
+                    sc_k, _sc_g = parse_skycore_trigger(txt, skycore_active=False)
+                    sc_candidate = txt
+                    if sc_k == "none" and self._live_skycore_buf != txt:
+                        sc_k, _sc_g = parse_skycore_trigger(self._live_skycore_buf, skycore_active=False)
+                        if sc_k != "none":
+                            sc_candidate = self._live_skycore_buf
+                    if sc_k != "none":
+                        self._live_skycore_buf = ""
+                        self._suppress_model_turn_until = time.monotonic() + 4.5
+                        self.player.interrupt()
+                        self.stop_offline_tts()
+                        t_sc = asyncio.create_task(
+                            self._handle_skycore_utterance_async(sc_candidate, source="live_voice", from_voice=True)
+                        )
+                        self.tool_tasks.add(t_sc)
+                        t_sc.add_done_callback(self.tool_tasks.discard)
 
-        suppressing_ctrl_turn = time.monotonic() < float(getattr(self, "_suppress_model_turn_until", 0.0) or 0.0)
+        # Single-voice handoff: while SkyCore Ultra Mode is active, suppress Gemini Live's conversational
+        # audio/text so Nova Basic and SkyCore Ultra NEVER talk over each other.
+        suppressing_ctrl_turn = (
+            bool(_skycore_mode_state.get("skycore_active"))
+            or time.monotonic() < float(getattr(self, "_suppress_model_turn_until", 0.0) or 0.0)
+        )
         mt = getattr(sc, "model_turn", None)
         if mt and not suppressing_ctrl_turn:
             for part in (mt.parts or []):
@@ -1432,6 +1839,7 @@ class LiveManager:
         if status is not None and str(status).upper().endswith("IDLE"):
             done = True
         if done:
+            self._live_skycore_buf = ""
             self._finish_turn()
 
     def _on_audio(self, data):
@@ -1469,6 +1877,20 @@ class LiveManager:
         for call in ordered_calls:
             if self.closing:
                 return
+            # Single-executor handoff: while Ultra Mode is active, decline non-skycore tools cleanly
+            # with a FunctionResponse instead of dropping the tool_call (prevents WebSocket deadlock).
+            if _skycore_mode_state.get("skycore_active") and call.name != "skycore_control":
+                declined = _normalize_tool_result(
+                    call.name,
+                    {
+                        "ok": False,
+                        "verified": False,
+                        "denied": True,
+                        "message": "SkyCore Ultra Mode is active; tool execution is handled by SkyCore.",
+                    },
+                )
+                results.append(types.FunctionResponse(name=call.name, id=call.id, response=declined))
+                continue
             if has_click_tool and call.name == "press_key" and str((call.args or {}).get("key", "")).lower().strip() in ("enter", "return"):
                 result = _normalize_tool_result(
                     call.name,
@@ -1909,10 +2331,33 @@ class LiveManager:
         if vc_hit is not None:
             await self.handle_voice_control_async(vc_hit["control"], from_voice=True)
             return
+        bulk_perm = parse_bulk_permission_voice_command(spoken)
+        if bulk_perm == "grant_all":
+            res_bp = grant_all_session_permissions_user(source="offline_voice")
+            reply_bp = res_bp["message"]
+            emit("model", text=reply_bp)
+            emit("turn_end", interrupted=False)
+            if self.voice_output:
+                self._speak_offline_tts(reply_bp)
+            self.set_state(self._rest_state())
+            return
+        if bulk_perm == "revoke_all":
+            res_bp = manage_permission("revoke", "all")
+            reply_bp = res_bp["message"]
+            emit("model", text=reply_bp)
+            emit("turn_end", interrupted=False)
+            if self.voice_output:
+                self._speak_offline_tts(reply_bp)
+            self.set_state(self._rest_state())
+            return
+        if await self._handle_skycore_utterance_async(spoken, source="offline_voice", from_voice=True):
+            return
         if " ".join(spoken.lower().split()) in ("stop task", "cancel task", "cancel offline task", "stop offline task", "abort task"):
             offline_agent.cancel()
+            if skycore_engine.is_active:
+                skycore_engine.abort("Cancelled by user voice command.")
             self.stop_offline_tts()
-            emit("model", text="Stopped the active offline task.")
+            emit("model", text="Stopped the active task.")
             emit("turn_end", interrupted=True)
             self.set_state(self._rest_state())
             return
@@ -1938,6 +2383,129 @@ class LiveManager:
         self._active_offline_voice_task = t_off
         self.tool_tasks.add(t_off)
         t_off.add_done_callback(self.tool_tasks.discard)
+
+    async def _handle_skycore_utterance_async(self, text: str, source: str = "text", from_voice: bool = False) -> bool:
+        """Unified SkyCore activation, deactivation, and task-routing handler for text, Live voice, and offline voice."""
+        sc_active = bool(_skycore_mode_state.get("skycore_active"))
+        sc_kind, sc_goal = parse_skycore_trigger(text, skycore_active=sc_active)
+        if sc_kind == "none":
+            return False
+
+        # Safe runtime diagnostics (zero API keys, credentials, or screen content)
+        cur_mode = getattr(self, "_preferred_ai_mode", "hybrid")
+        _skycore_mode_state["mode"] = cur_mode
+        engine_ok = skycore_engine is not None
+        orch_ok = skycore_orchestrator is not None
+        provs = skycore_provider_registry.list_ids() if skycore_provider_registry is not None else []
+        emit(
+            "log",
+            text=(
+                f"[SkyCore Diag] trigger={sc_kind} source={source} engine_ready={engine_ok} "
+                f"orchestrator_ready={orch_ok} ai_mode={cur_mode} providers={provs}"
+            ),
+        )
+
+        if not engine_ok or not orch_ok:
+            err_msg = "SkyCore could not activate because the SkyCore engine or provider orchestrator is not initialized."
+            emit("log", text=f"[SkyCore Diag] activation_failed reason={err_msg}")
+            emit("model", text=err_msg)
+            emit("turn_end", interrupted=False)
+            self.set_state(self._rest_state())
+            return True
+
+        if sc_kind == "clarify":
+            emit("log", text=f"[SkyCore Diag] trigger=clarify source={source} reason=ambiguous_fragment")
+            reply = "I heard a partial command. Did you mean SkyCore? Please say 'Switch to SkyCore mode' to confirm."
+            emit("model", text=reply)
+            emit("turn_end", interrupted=False)
+            if from_voice and self.voice_output:
+                self._speak_offline_tts(reply)
+            self.set_state(self._rest_state())
+            return True
+
+        if sc_kind == "activate":
+            _skycore_mode_state["skycore_active"] = True
+            # End Gemini Live audio input stream cleanly so Gemini stops listening/talking during Ultra Mode
+            if self.session is not None and self.ready.is_set():
+                try:
+                    async with self.send_lock:
+                        await self.session.send_realtime_input(audio_stream_end=True)
+                except Exception:
+                    pass
+            emit(
+                "skycore_state",
+                run_id="",
+                goal="SkyCore Autonomous Mode",
+                state="READY",
+                active=True,
+                current_step=0,
+                max_steps=0,
+                last_message="SkyCore active — tell me a desktop task or say 'Exit SkyCore'.",
+            )
+            emit("log", text=f"[SkyCore Diag] activation=success state=READY source={source}")
+            reply = "Switched to Nova SkyCore autonomous mode. Describe your desktop task, or say 'Exit SkyCore' to return to normal Nova mode."
+            emit("model", text=reply)
+            emit("turn_end", interrupted=False)
+            if from_voice and self.voice_output:
+                self._speak_offline_tts(reply)
+            self.set_state(self._rest_state())
+            return True
+
+        if sc_kind == "deactivate":
+            _skycore_mode_state["skycore_active"] = False
+            # Keep Gemini Live muted briefly while SAPI speaks the exit confirmation (prevents double-talking)
+            self._suppress_model_turn_until = max(
+                float(getattr(self, "_suppress_model_turn_until", 0.0) or 0.0),
+                time.monotonic() + 2.5,
+            )
+            if skycore_engine.is_active:
+                skycore_engine.abort("Exited SkyCore mode.")
+            emit(
+                "skycore_state",
+                run_id="",
+                goal="",
+                state="IDLE",
+                active=False,
+                current_step=0,
+                max_steps=0,
+                last_message="Returned to normal Nova mode.",
+            )
+            emit("log", text=f"[SkyCore Diag] deactivation=success state=IDLE source={source}")
+            reply = "Returned to normal Nova mode."
+            emit("model", text=reply)
+            emit("turn_end", interrupted=False)
+            if from_voice and self.voice_output:
+                self._speak_offline_tts(reply)
+            self.set_state(self._rest_state())
+            return True
+
+        if sc_kind == "run" and sc_goal:
+            _skycore_mode_state["skycore_active"] = True
+            if skycore_engine.is_active:
+                skycore_engine.steer(sc_goal)
+                emit("log", text=f"[SkyCore Diag] routed=steer source={source}")
+                reply = f"Sent steering update to active SkyCore task: {sc_goal}"
+                emit("model", text=reply)
+                emit("turn_end", interrupted=False)
+                if from_voice and self.voice_output:
+                    self._speak_offline_tts(reply)
+            else:
+                _skycore_mode_state["notify_chat"] = True
+                _skycore_mode_state["notify_voice_fn"] = (
+                    (lambda txt: self._speak_offline_tts(txt)) if (from_voice and self.voice_output) else None
+                )
+                sc_planner = _SkyCoreModelPlanner(orchestrator=skycore_orchestrator)
+                skycore_engine.start_task_async(sc_goal, sc_planner, config=_SkyTaskConfig())
+                emit("log", text=f"[SkyCore Diag] routed=start_task source={source} ai_mode={cur_mode}")
+                reply = f"SkyCore started: {sc_goal}"
+                emit("model", text=reply)
+                emit("turn_end", interrupted=False)
+                if from_voice and self.voice_output:
+                    self._speak_offline_tts(reply)
+            self.set_state(self._rest_state())
+            return True
+
+        return False
 
     async def text_worker(self):
         while not self.closing:
@@ -1972,6 +2540,29 @@ class LiveManager:
             if low_mode_cmd in _mode_switch_map:
                 target_m = _mode_switch_map[low_mode_cmd]
                 await self._apply_ai_mode_async(target_m, notify_chat=True)
+                continue
+            bulk_perm = parse_bulk_permission_voice_command(text)
+            if bulk_perm == "grant_all":
+                res_bp = grant_all_session_permissions_user(source="chat")
+                reply_bp = res_bp["message"]
+                emit("model", text=reply_bp)
+                emit("turn_end", interrupted=False)
+                if self.voice_output:
+                    self._speak_offline_tts(reply_bp)
+                self.set_state(self._rest_state())
+                continue
+            if bulk_perm == "revoke_all":
+                res_bp = manage_permission("revoke", "all")
+                reply_bp = res_bp["message"]
+                emit("model", text=reply_bp)
+                emit("turn_end", interrupted=False)
+                if self.voice_output:
+                    self._speak_offline_tts(reply_bp)
+                self.set_state(self._rest_state())
+                continue
+
+            # Explicit SkyCore activation / task routing ("Switch to SkyCore", "Use SkyCore to ...")
+            if await self._handle_skycore_utterance_async(text, source="text", from_voice=False):
                 continue
 
             # If strict Offline Mode is active, execute offline immediately (never wait on or call Gemini Cloud)
@@ -2084,6 +2675,7 @@ class LiveManager:
             pass
         if req_mode == "online" and self.client is None:
             self._preferred_ai_mode = "offline"
+            _skycore_mode_state["mode"] = "offline"
             try:
                 import screen_agent
                 screen_agent.set_offline_mode(True)
@@ -2101,6 +2693,7 @@ class LiveManager:
             return
 
         self._preferred_ai_mode = req_mode
+        _skycore_mode_state["mode"] = req_mode
         if req_mode == "offline":
             self.ready.clear()
             sess = self.session
@@ -2299,8 +2892,9 @@ class LiveManager:
                 data = b"\x00" * len(data)
 
         sess = self.session
-        if sess is None or not self.ready.is_set():
-            # Offline Voice Mode: transcribe & execute local voice commands via Vosk!
+        if sess is None or not self.ready.is_set() or _skycore_mode_state.get("skycore_active"):
+            # Offline Voice Mode OR SkyCore Ultra Mode: transcribe full utterances locally via Vosk
+            # (prevents Gemini Live double-talking and avoids incremental 1-word chunk triggers).
             await self._process_offline_voice_pcm(raw_input_pcm if is_speech_frame else data, is_speech_frame, now)
             return
         try:
@@ -2495,6 +3089,8 @@ class LiveManager:
                                 continue
                             elif kind == "cancel_operation":
                                 offline_agent.cancel()
+                                if skycore_engine.is_active:
+                                    skycore_engine.abort("Cancelled by user.")
                                 self.stop_speaking_now()
                                 if _active_workflow_player is not None:
                                     _active_workflow_player.cancel()
@@ -2677,6 +3273,102 @@ class LiveManager:
                 elif cmd == "clear_context":
                     offline_context.clear()
                     emit("log", text="[Chat] Cleared local conversation context.")
+                elif cmd == "skycore_start":
+                    _skycore_mode_state["mode"] = getattr(self, "_preferred_ai_mode", "hybrid")
+                    sc_goal = str(msg.get("goal") or "").strip()
+                    sc_raw_actions = msg.get("actions") or []
+                    sc_actions = []
+                    for item in sc_raw_actions:
+                        if isinstance(item, dict) and item.get("action"):
+                            sc_actions.append(
+                                _SkyAction(
+                                    action=str(item["action"]),
+                                    arguments=dict(item.get("arguments") or {}),
+                                    description=str(item.get("description") or ""),
+                                    high_risk_override=bool(item.get("high_risk_override", False)),
+                                )
+                            )
+                    sc_cfg = _SkyTaskConfig(
+                        max_steps=int(msg.get("max_steps") or 15),
+                        max_duration_s=float(msg.get("max_duration_s") or 180.0),
+                        enable_emergency_stop=bool(msg.get("enable_emergency_stop", True)),
+                        enable_takeover_detection=bool(msg.get("enable_takeover_detection", True)),
+                    )
+                    if skycore_engine.is_active:
+                        emit("log", text="[SkyCore] A task is already running; abort or wait before starting another.")
+                    elif not sc_actions and bool(msg.get("use_model_planner", True)):
+                        sc_planner = _SkyCoreModelPlanner(
+                            orchestrator=skycore_orchestrator,
+                            preferred_provider=msg.get("provider") or None,
+                            preferred_model=msg.get("model") or None,
+                        )
+                        skycore_engine.start_task_async(sc_goal, sc_planner, config=sc_cfg)
+                    else:
+                        skycore_engine.start_task_async(sc_goal, sc_actions, config=sc_cfg)
+                elif cmd == "skycore_providers":
+                    _skycore_mode_state["mode"] = getattr(self, "_preferred_ai_mode", "hybrid")
+                    emit(
+                        "skycore_providers",
+                        mode=skycore_orchestrator.get_operating_mode(),
+                        default_provider=skycore_provider_config.default_provider,
+                        providers=skycore_provider_registry.describe_all(include_availability=False),
+                    )
+                elif cmd == "skycore_provider_config":
+                    new_def = str(msg.get("default_provider") or "").strip().lower()
+                    if new_def and skycore_provider_registry.get(new_def) is not None:
+                        skycore_provider_config.default_provider = new_def
+                        _save_skycore_provider_config(skycore_provider_config)
+                    _skycore_mode_state["mode"] = getattr(self, "_preferred_ai_mode", "hybrid")
+                    emit(
+                        "skycore_providers",
+                        mode=skycore_orchestrator.get_operating_mode(),
+                        default_provider=skycore_provider_config.default_provider,
+                        providers=skycore_provider_registry.describe_all(include_availability=False),
+                    )
+                elif cmd == "skycore_mcp_status":
+                    emit(
+                        "skycore_mcp_status",
+                        enabled=skycore_mcp_config.enabled,
+                        exposed_tools=list(skycore_mcp_config.exposed_tools),
+                        tools=skycore_mcp_config.review_tools(),
+                    )
+                elif cmd == "skycore_mcp_config":
+                    if "enabled" in msg:
+                        skycore_mcp_config.set_enabled(bool(msg["enabled"]))
+                    if isinstance(msg.get("exposed_tools"), list):
+                        skycore_mcp_config.set_exposed_tools(msg["exposed_tools"])
+                    _save_skycore_mcp_config(skycore_mcp_config)
+                    emit(
+                        "skycore_mcp_status",
+                        enabled=skycore_mcp_config.enabled,
+                        exposed_tools=list(skycore_mcp_config.exposed_tools),
+                        tools=skycore_mcp_config.review_tools(),
+                    )
+                elif cmd == "skycore_pause":
+                    skycore_engine.pause(str(msg.get("reason") or "Paused by user."))
+                elif cmd == "skycore_resume":
+                    skycore_engine.resume(steering_instruction=msg.get("instruction") or msg.get("steering"))
+                elif cmd == "skycore_steer":
+                    instr = str(msg.get("instruction") or msg.get("text") or "").strip()
+                    if instr:
+                        if skycore_engine.is_active:
+                            skycore_engine.steer(instr)
+                        elif _skycore_mode_state.get("skycore_active"):
+                            await self._handle_skycore_utterance_async(instr, source="pill", from_voice=False)
+                elif cmd == "skycore_abort":
+                    _skycore_mode_state["skycore_active"] = False
+                    _release_pending_confirmations_on_abort()
+                    if skycore_engine.is_active:
+                        skycore_engine.abort(str(msg.get("reason") or "Aborted by user."))
+                    else:
+                        emit("skycore_state", run_id="", goal="", state="IDLE", active=False, skycore_active=False, current_step=0, max_steps=0, last_message="SkyCore stopped.")
+                elif cmd == "skycore_toggle_mode":
+                    want_on = bool(msg.get("active", not _skycore_mode_state.get("skycore_active")))
+                    if want_on:
+                        self.player.interrupt()
+                        await self._handle_skycore_utterance_async("Switch to Ultra Mode", source="ui_toggle", from_voice=False)
+                    else:
+                        await self._handle_skycore_utterance_async("Exit Ultra Mode", source="ui_toggle", from_voice=False)
                 elif cmd == "perm_response":
                     req_id = msg.get("id")
                     decision = msg.get("decision", "deny")
@@ -2684,6 +3376,15 @@ class LiveManager:
                         if req_id in _pending_perms:
                             _pending_perms[req_id]["decision"] = decision
                             _pending_perms[req_id]["event"].set()
+                elif cmd == "perm_grant":
+                    cat = str(msg.get("category", "all") or "all").strip().lower()
+                    if cat in ("all", "everything"):
+                        grant_all_session_permissions_user(source="ui_button")
+                    elif cat in CATEGORIES and cat not in ALWAYS_PROMPT_CATEGORIES:
+                        _user_revoked_categories.discard(cat)
+                        permissions.grant_session(cat)
+                        emit("perm_sync", active=permissions.get_status())
+                        emit("log", text=f"[Permission] User granted '{cat}' via UI button.")
                 elif cmd == "perm_revoke":
                     cat = msg.get("category", "all")
                     if cat == "all":
@@ -2740,6 +3441,11 @@ class LiveManager:
         self.stop_evt.set()
         try:
             offline_agent.cancel()
+        except Exception:
+            pass
+        try:
+            if skycore_engine.is_active:
+                skycore_engine.abort("Backend shutting down.")
         except Exception:
             pass
         try:
@@ -2806,6 +3512,19 @@ def _stdin_reader(loop, cmd_q):
                     msg = {"cmd": "text", "text": line}
             except ValueError:
                 msg = {"cmd": "text", "text": line}
+
+            if msg.get("cmd") == "skycore_abort":
+                _skycore_mode_state["skycore_active"] = False
+                _release_pending_confirmations_on_abort()
+                if skycore_engine.is_active:
+                    skycore_engine.abort(str(msg.get("reason") or "Emergency stop / Aborted by user."))
+                else:
+                    emit("skycore_state", run_id="", goal="", state="IDLE", active=False, skycore_active=False, current_step=0, max_steps=0, last_message="SkyCore stopped.")
+                continue
+
+            if msg.get("cmd") == "skycore_pause":
+                skycore_engine.pause(str(msg.get("reason") or "Paused by user."))
+                continue
 
             if msg.get("cmd") == "perm_response":
                 req_id = msg.get("id")
