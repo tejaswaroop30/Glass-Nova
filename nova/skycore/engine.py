@@ -2,10 +2,22 @@
 from __future__ import annotations
 
 import inspect
+import re
 import threading
 import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+
+_VISUAL_GOAL_RE = re.compile(
+    r"\b(?:look\s+at|what(?:'s|\s+is)\s+on\s+(?:the\s+|my\s+)?screen|read\s+(?:the\s+)?(?:screen|question|page|text)|"
+    r"view\s+(?:the\s+)?question|answer\s+(?:the\s+)?question|diagram|image|photo|picture|color|colour|screenshot|graph|chart)\b",
+    re.IGNORECASE,
+)
+
+
+def _goal_requires_vision(goal: str) -> bool:
+    """Return True if the user's goal explicitly requires visual screenshot inspection."""
+    return bool(_VISUAL_GOAL_RE.search(str(goal or "")))
 
 from .safety import (
     EmergencyStopMonitor,
@@ -451,9 +463,22 @@ class SkyCoreEngine:
                 if not self._transition_if_running(SkyState.OBSERVING, message=f"Observing before step {step_idx}/{cfg.max_steps}."):
                     return self.snapshot()
                 obs: Dict[str, Any] = {}
+                with self._lock:
+                    prev_failed_now = bool(
+                        self._history and (not self._history[-1].ok or not self._history[-1].verified)
+                    )
+                    has_steering_now = bool(self._steering_queue)
+                # Upgrade #4: Skip redundant screenshot/UIA observation when planner already has a validated
+                # direct follow-up step queued from a multi-step batch (flushed on failure or steering).
+                skip_obs_for_batch = (
+                    observer is None
+                    and bool(getattr(planner, "has_pending_batch", False))
+                    and not prev_failed_now
+                    and not has_steering_now
+                )
                 if observer is not None:
                     obs = observer(step_idx) or {}
-                elif self._grounding_engine is not None:
+                elif self._grounding_engine is not None and not skip_obs_for_batch:
                     # C3 + H9: Enforce centralized screen_view permission while suspending takeover detection
                     with self._lock:
                         obs_takeover = self._takeover_detector
@@ -472,10 +497,21 @@ class SkyCoreEngine:
                         return self.snapshot()
                     if self._abort_evt.is_set():
                         return self.snapshot()
+                    with self._lock:
+                        prev_failed = bool(
+                            self._history and (not self._history[-1].ok or not self._history[-1].verified)
+                        )
+                    need_vision = _goal_requires_vision(clean_goal) or prev_failed
                     try:
-                        g_obs = self._grounding_engine.observe(abort_event=self._abort_evt)
+                        g_obs = self._grounding_engine.observe(
+                            abort_event=self._abort_evt,
+                            prefer_uia_only=(False if need_vision else None),
+                        )
                     except TypeError:
-                        g_obs = self._grounding_engine.observe()
+                        try:
+                            g_obs = self._grounding_engine.observe(abort_event=self._abort_evt)
+                        except TypeError:
+                            g_obs = self._grounding_engine.observe()
                     payload = g_obs.to_planner_payload() if hasattr(g_obs, "to_planner_payload") else {}
                     obs = {
                         "observation": g_obs,
@@ -625,8 +661,17 @@ class SkyCoreEngine:
                 with self._lock:
                     hist_copy = list(self._history)
                 if not callable(actions_or_planner) and len(actions_or_planner) <= cfg.max_steps:
-                    if self._transition_if_running(SkyState.COMPLETED, message=f"Completed {len(hist_copy)} step(s)."):
-                        self._emit_overlay({"kind": "clear", "state": "COMPLETED"})
+                    # H5: Do not mark failed 1-step/static actions as COMPLETED
+                    if hist_copy and not hist_copy[-1].ok:
+                        self.abort(hist_copy[-1].message or f"Step {hist_copy[-1].step_index} failed.")
+                    else:
+                        done_msg = (
+                            hist_copy[-1].message
+                            if hist_copy and hist_copy[-1].message
+                            else f"Completed {len(hist_copy)} step(s)."
+                        )
+                        if self._transition_if_running(SkyState.COMPLETED, message=done_msg):
+                            self._emit_overlay({"kind": "clear", "state": "COMPLETED"})
                 else:
                     self.abort(f"Stopped at maximum step limit ({cfg.max_steps} steps).")
             return self.snapshot()
@@ -652,10 +697,21 @@ class SkyCoreEngine:
                 raise InvalidStateTransitionError(
                     f"Cannot start a new SkyCore task asynchronously while state is {self._state.value}."
                 )
+            # M2: Clear previous abort flag and capture an abort-guard event BEFORE spawning the thread
+            # so an abort() arriving before run_task() acquires self._lock is never wiped out.
+            if self._state in TERMINAL_STATES:
+                self._state = SkyState.IDLE
+            self._abort_evt.clear()
+            self._resume_evt.set()
+            start_guard_evt = self._abort_evt
+
+            def _guarded_run() -> None:
+                if start_guard_evt.is_set():
+                    return
+                self.run_task(goal, actions_or_planner, observer=observer, verifier=verifier, config=config)
+
             t = threading.Thread(
-                target=self.run_task,
-                args=(goal, actions_or_planner),
-                kwargs={"observer": observer, "verifier": verifier, "config": config},
+                target=_guarded_run,
                 name="nova-skycore-runner",
                 daemon=True,
             )

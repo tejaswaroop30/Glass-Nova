@@ -36,6 +36,18 @@ def _apply_win32_click_through(widget: QWidget) -> None:
         ws_ex_noactivate = 0x08000000
         wda_excludefromcapture = 0x00000011
         user32 = ctypes.windll.user32
+        # M8: Configure 64-bit-safe HWND argtypes on real Win32 callables without breaking mocked tests
+        for fn_name, argtypes in (
+            ("GetWindowLongW", [ctypes.c_void_p, ctypes.c_int]),
+            ("SetWindowLongW", [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]),
+            ("SetWindowDisplayAffinity", [ctypes.c_void_p, ctypes.c_uint]),
+        ):
+            fn = getattr(user32, fn_name, None)
+            if fn is not None and not hasattr(fn, "_mock_name"):
+                try:
+                    fn.argtypes = argtypes
+                except Exception:
+                    pass
         ex = int(user32.GetWindowLongW(hwnd, gwl_exstyle))
         user32.SetWindowLongW(hwnd, gwl_exstyle, ex | ws_ex_layered | ws_ex_transparent | ws_ex_noactivate)
         # Exclude overlay from screen captures so Step 2+ SoM screenshots never capture stale boxes

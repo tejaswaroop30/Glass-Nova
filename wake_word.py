@@ -4,6 +4,7 @@ Uses Vosk locally with ultra-low CPU to detect 'Hey Nova' (plus any immediate tr
 offline command such as 'Hey Nova open calculator') and coordinates safe microphone
 handover with pc_assistant.py.
 """
+from collections import deque
 import json
 import os
 import re
@@ -15,6 +16,28 @@ import sounddevice as sd
 
 from nova_action_router import OFFLINE_VOICE_PHRASES
 from nova_voice_control import VOICE_CONTROL_PHRASES
+
+# Issue #1 & #7: Include SkyCore Ultra Mode, instant web shortcuts, and natural wake aliases in Vosk grammar
+WAKE_EXTRA_PHRASES = (
+    "hey nova",
+    "ok nova",
+    "okay nova",
+    "hi nova",
+    "switch to ultra mode",
+    "switch to skycore",
+    "switch to skycore mode",
+    "activate ultra mode",
+    "activate skycore",
+    "exit ultra mode",
+    "exit skycore",
+    "grant all permissions",
+    "revoke all permissions",
+    "open youtube",
+    "open gmail",
+    "open github",
+    "search google",
+    "search youtube",
+)
 
 _SHARED_VOSK_MODEL = None
 _SHARED_VOSK_LOCK = threading.Lock()
@@ -61,15 +84,27 @@ class WakeWordListener:
             vosk.SetLogLevel(-1)
             with _SHARED_VOSK_LOCK:
                 if _SHARED_VOSK_MODEL is None:
+                    used_shared_loader = False
                     try:
                         from nova.audio.vosk_wake import get_vosk_model
+                        used_shared_loader = True
                         _SHARED_VOSK_MODEL = get_vosk_model()
+                    except ImportError:
+                        used_shared_loader = False
                     except Exception:
                         _SHARED_VOSK_MODEL = None
+                    # Issue #6: Only fall back to direct vosk.Model() if nova.audio.vosk_wake isn't importable
+                    if _SHARED_VOSK_MODEL is None and not used_shared_loader:
+                        _SHARED_VOSK_MODEL = vosk.Model(model_name="vosk-model-small-en-us-0.15")
                 if _SHARED_VOSK_MODEL is None:
-                    _SHARED_VOSK_MODEL = vosk.Model(model_name="vosk-model-small-en-us-0.15")
+                    self._notify_status("error")
+                    return False
                 self._model = _SHARED_VOSK_MODEL
-            combined_phrases = list(dict.fromkeys(list(OFFLINE_VOICE_PHRASES) + list(VOICE_CONTROL_PHRASES)))
+            combined_phrases = list(
+                dict.fromkeys(
+                    list(WAKE_EXTRA_PHRASES) + list(OFFLINE_VOICE_PHRASES) + list(VOICE_CONTROL_PHRASES)
+                )
+            )
             grammar = json.dumps(combined_phrases)
             self._recognizer = vosk.KaldiRecognizer(self._model, 16000, grammar)
             return True
@@ -155,22 +190,21 @@ class WakeWordListener:
 
         while not self._stop_event.is_set():
             if self._paused_event.is_set():
-                self._set_ducker_listening(False)
                 self._notify_status("paused")
                 while self._paused_event.is_set() and not self._stop_event.is_set():
-                    time.sleep(0.08)
+                    self._stop_event.wait(0.08)
                 if self._stop_event.is_set():
                     break
                 self._reset_recognizer()
 
-            q = []
+            # Issue #5: Use deque(maxlen=16) so newest speech frames are preserved under CPU spikes
+            q = deque(maxlen=16)
             q_lock = threading.Lock()
 
             def audio_cb(indata, frames, time_info, status):
                 if not self._paused_event.is_set() and not self._stop_event.is_set():
                     with q_lock:
-                        if len(q) < 16:
-                            q.append(bytes(indata))
+                        q.append(bytes(indata))
 
             wake_hit = False
             pending_wake_since = 0.0
@@ -183,12 +217,13 @@ class WakeWordListener:
                     self._stream_active.set()
                     self._error_count = 0
                     self._notify_status("listening")
-                    self._set_ducker_listening(True)
+                    # Issue #2: Do NOT duck background media while idle wake-word listening;
+                    # ducking is pulsed in _trigger_wake() only when wake word is actually detected.
                     while not self._paused_event.is_set() and not self._stop_event.is_set():
                         data = None
                         with q_lock:
                             if q:
-                                data = q.pop(0)
+                                data = q.popleft()
 
                         if not data:
                             time.sleep(0.025)
@@ -238,7 +273,7 @@ class WakeWordListener:
                 backoff = min(4.0, 0.5 * (2 ** min(self._error_count - 1, 3)))
                 deadline = time.monotonic() + backoff
                 while not self._stop_event.is_set() and not self._paused_event.is_set() and time.monotonic() < deadline:
-                    time.sleep(0.08)
+                    self._stop_event.wait(0.08)
             finally:
                 self._stream_active.clear()
                 with q_lock:
@@ -250,6 +285,13 @@ class WakeWordListener:
         self._set_ducker_listening(False)
         self._notify_status("stopped")
 
+    def consume_last_command(self) -> str:
+        """Issue #4: Atomically read and clear the trailing wake-word command across threads."""
+        with self._state_lock:
+            cmd = self.last_command
+            self.last_command = ""
+            return cmd
+
     def _has_wake_tokens(self, text: str) -> bool:
         if not text:
             return False
@@ -258,20 +300,28 @@ class WakeWordListener:
         if not tokens:
             return False
         joined = " ".join(tokens)
-        return "hey nova" in joined
+        # Issue #7: Accept 'hey nova', 'ok nova', 'okay nova', 'hi nova', or 'nova <known voice control>'
+        if any(p in joined for p in ("hey nova", "ok nova", "okay nova", "hi nova")):
+            return True
+        if joined.startswith("nova ") and len(tokens) >= 2:
+            tail = joined[5:].strip()
+            if tail in VOICE_CONTROL_PHRASES:
+                return True
+        return False
 
     def _extract_trailing_command(self, text: str) -> str:
         clean = (text or "").lower().replace("[unk]", " ").strip()
         clean = " ".join(clean.split())
-        m = re.search(r"(?:hey\s+nova|nova)\s+(.+)$", clean)
+        m = re.search(r"(?:(?:hey|ok|okay|hi)\s+nova|nova)\s+(.+)$", clean)
+        cmd_out = ""
         if m:
             cmd = m.group(1).strip()
             # Filter out bare wake echoes
-            if cmd and cmd not in ("hey", "nova", "hey nova"):
-                self.last_command = cmd
-                return cmd
-        self.last_command = ""
-        return ""
+            if cmd and cmd not in ("hey", "ok", "okay", "hi", "nova", "hey nova", "ok nova", "hi nova"):
+                cmd_out = cmd
+        with self._state_lock:
+            self.last_command = cmd_out
+        return cmd_out
 
     def _check_wake_text(self, text: str) -> bool:
         if not self._has_wake_tokens(text):

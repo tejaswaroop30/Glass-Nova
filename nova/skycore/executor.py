@@ -592,16 +592,24 @@ class BackgroundUIAExecutor:
             diagnostics=diag,
         )
 
-    def _verify_invoke(self, target: GroundedTarget) -> Tuple[VerificationStatus, str]:
-        """Verify InvokePattern outcome via element state transition or visual diff."""
-        alive, _ = _is_uia_element_alive(target.uia_element)
-        if not alive:
+    def _verify_invoke(self, target: GroundedTarget, abort_event: Optional[threading.Event] = None) -> Tuple[VerificationStatus, str]:
+        """Verify InvokePattern outcome via bounded MTA element liveness check or visual diff."""
+        # M7: Check COM element liveness on the persistent MTA worker with a strict timeout
+        ok_alive, alive_pair, _err_alive = run_uia_bounded(
+            lambda: _is_uia_element_alive(target.uia_element),
+            timeout_s=0.5,
+            abort_event=abort_event,
+        )
+        if ok_alive and isinstance(alive_pair, tuple) and not alive_pair[0]:
             return VerificationStatus.VERIFIED, "Element dismissed/closed after invoke."
 
         obs = self.grounding.latest_observation
         if obs is not None and obs.screen_meta.get("bytes") and self._capture_after_fn is not None:
             try:
-                after_meta = self._capture_after_fn(max_dimension=1280, quality=75, prefer_active_monitor=True)
+                try:
+                    after_meta = self._capture_after_fn(max_dimension=1024, quality=65, prefer_active_monitor=True)
+                except TypeError:
+                    after_meta = self._capture_after_fn(prefer_active_monitor=True)
                 before_title = str(obs.window_title or "")
                 after_title = str(after_meta.get("active_window") or "")
                 if before_title and after_title and before_title != after_title:
@@ -657,7 +665,7 @@ class BackgroundUIAExecutor:
             # H10: Run post-invoke verification OUTSIDE the UIA COM timeout wrapper so slow
             # screenshot capture / visual diff cannot cause a false timeout after Invoke() succeeded.
             if val.diagnostics.pop("needs_invoke_verify", False):
-                ver_status, ver_note = self._verify_invoke(target)
+                ver_status, ver_note = self._verify_invoke(target, abort_event=abort_event)
                 val.diagnostics["verify_note"] = ver_note
                 val.verification_status = ver_status
                 val.ok = ver_status != VerificationStatus.FAILED

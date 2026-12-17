@@ -588,29 +588,49 @@ def match_offline_command(user_text: str) -> dict[str, Any] | None:
         return {"action": "press_keyboard_hotkey", "arguments": {"keys": "win+d"}, "description": "Show desktop"}
 
     # 9. List or open common folders & create folder offline
-    m_mkdir = re.match(r"^(?:create|make|new)\s+folder\s+(.+)$", clean)
+    clean_no_the = re.sub(r"\b(open|launch|start|close|show|go to|list)\s+the\s+", r"\1 ", clean)
+    m_mkdir = re.match(r"^(?:create|make|new)\s+folder\s+(.+)$", clean_no_the)
     if m_mkdir and m_mkdir.group(1).strip():
         folder_spec = m_mkdir.group(1).strip()
         m_on = re.match(r"^(.+?)\s+(?:on|in)\s+(desktop|downloads|documents|pictures|music|videos|workspace)$", folder_spec)
         target_path = f"{m_on.group(2)}\\{m_on.group(1).strip()}" if m_on else folder_spec
         return {"action": "create_folder", "arguments": {"path": target_path}, "description": f"Create folder '{target_path}'"}
     for folder_key in ("downloads", "documents", "desktop", "pictures", "music", "videos", "workspace"):
-        if clean in (f"list {folder_key}", f"list {folder_key} folder", f"what is in {folder_key}"):
+        if clean_no_the in (f"list {folder_key}", f"list {folder_key} folder", f"what is in {folder_key}"):
             return {
                 "action": "list_folder",
                 "arguments": {"path": folder_key},
                 "description": f"List files in {folder_key}",
             }
         if (
-            f"open {folder_key}" in clean
-            or f"show {folder_key}" in clean
-            or f"go to {folder_key}" in clean
-            or clean in (folder_key, f"{folder_key} folder")
+            f"open {folder_key}" in clean_no_the
+            or f"show {folder_key}" in clean_no_the
+            or f"go to {folder_key}" in clean_no_the
+            or clean_no_the in (folder_key, f"{folder_key} folder")
         ):
             return {
                 "action": "open_folder",
                 "arguments": {"path": folder_key},
                 "description": f"Open {folder_key} folder (offline local command)",
+            }
+
+    # 9b. Open safe local files directly (e.g. "open resume.pdf", "open file notes.txt", "open machine learning pdf")
+    _SAFE_FILE_EXT_RE = (
+        r"(?:pdf|txt|md|csv|json|yaml|yml|log|doc|docx|xls|xlsx|ppt|pptx|rtf|odt|"
+        r"png|jpg|jpeg|webp|bmp|gif|svg|mp4|mkv|avi|mov|webm|mp3|wav|flac|m4a|ogg|py|html|htm|css)"
+    )
+    m_ofile = (
+        re.match(rf"^(?:open|show)\s+(?:file\s+|document\s+)?([a-z0-9 _.\-]{{1,80}}\.{_SAFE_FILE_EXT_RE})$", clean_no_the)
+        or re.match(r"^(?:open|show)\s+(?:file|document)\s+([a-z0-9 _.\-]{2,80})$", clean_no_the)
+        or re.match(r"^(?:open|show)\s+([a-z0-9 _.\-]{2,60}\s+(?:pdf|docx|doc|txt|csv|xlsx|pptx))$", clean_no_the)
+    )
+    if m_ofile and m_ofile.group(1).strip():
+        fpath_q = m_ofile.group(1).strip()
+        if not any(ch in fpath_q for ch in (";", "|", "&", "`", "$", "<", ">")):
+            return {
+                "action": "open_file",
+                "arguments": {"path": fpath_q},
+                "description": f"Open file '{fpath_q}'",
             }
 
     # 10. Open common apps (uses required argument 'app' matching ACTION_SCHEMAS['open_app']!)
@@ -621,12 +641,12 @@ def match_offline_command(user_text: str) -> dict[str, Any] | None:
         ("paint", ("open paint", "launch paint", "start paint", "mspaint")),
         ("settings", ("open windows settings", "open system settings", "open settings", "windows settings", "system settings")),
         ("task manager", ("open task manager", "launch task manager", "task manager", "taskmgr")),
-        ("chrome", ("open chrome", "open google chrome", "launch chrome", "start chrome")),
+        ("chrome", ("open chrome", "open google chrome", "launch chrome", "start chrome", "google chrome")),
         ("edge", ("open edge", "open microsoft edge", "launch edge", "start edge")),
         ("vs code", ("open vs code", "open vscode", "open visual studio code", "launch vs code")),
         ("wps office", ("open wps", "open wps office", "launch wps office")),
     ):
-        if clean in aliases or any(a in clean for a in aliases if a.startswith(("open ", "launch ", "start "))):
+        if clean_no_the in aliases or any(a in clean_no_the for a in aliases if a.startswith(("open ", "launch ", "start "))):
             return {
                 "action": "open_app",
                 "arguments": {"app": app_key},
@@ -634,31 +654,49 @@ def match_offline_command(user_text: str) -> dict[str, Any] | None:
             }
 
     # 11. Volume controls (uses 'value' matching ACTION_SCHEMAS['volume_control']!)
-    if any(p in clean for p in ("unmute volume", "unmute audio", "unmute sound", "unmute speaker")) or clean == "unmute":
+    if re.search(r"\bunmute(?:\s+(?:the\s+)?(?:volume|audio|sound|speaker))?\b", clean):
         return {"action": "volume_control", "arguments": {"action": "unmute"}, "description": "Unmute system audio"}
-    if any(p in clean for p in ("mute volume", "mute audio", "mute sound", "mute speaker")) or clean == "mute":
+    if re.search(r"\bmute(?:\s+(?:the\s+)?(?:volume|audio|sound|speaker))?\b", clean):
         return {"action": "volume_control", "arguments": {"action": "mute"}, "description": "Mute system audio"}
     if any(p in clean for p in ("check volume", "what is the volume", "current volume", "get volume")):
         return {"action": "volume_control", "arguments": {"action": "get"}, "description": "Check current system volume"}
-    m_vol = re.search(r"volume\s+(?:to\s+|at\s+)?(\d{1,3})\s*%?", clean)
+    m_vol_delta = re.search(r"(?:increase|raise|turn\s+up|decrease|lower|turn\s+down)\s+(?:the\s+)?(?:volume|audio|sound)\s+by\s+(\d{1,3})\s*%?", clean)
+    if m_vol_delta:
+        amt = max(1, min(100, int(m_vol_delta.group(1))))
+        is_up = any(w in clean for w in ("increase", "raise", "turn up"))
+        return {
+            "action": "volume_control",
+            "arguments": {"action": "up" if is_up else "down", "amount": amt},
+            "description": f"{'Increase' if is_up else 'Decrease'} volume by {amt}%",
+        }
+    m_vol = re.search(r"(?:volume|audio|sound)\s+(?:to\s+|at\s+)?(\d{1,3})\s*%?", clean)
     if m_vol:
         lvl = max(0, min(100, int(m_vol.group(1))))
         return {"action": "volume_control", "arguments": {"action": "set", "value": lvl}, "description": f"Set volume to {lvl}%"}
-    if any(p in clean for p in ("volume up", "increase volume", "turn up volume", "raise volume", "louder")):
+    if re.search(r"\b(?:volume\s+up|louder|(?:increase|raise|turn\s+up)\s+(?:the\s+)?(?:volume|audio|sound))\b", clean):
         return {"action": "volume_control", "arguments": {"action": "up", "amount": 10}, "description": "Increase volume"}
-    if any(p in clean for p in ("volume down", "decrease volume", "turn down volume", "lower volume", "quieter")):
+    if re.search(r"\b(?:volume\s+down|quieter|(?:decrease|lower|turn\s+down)\s+(?:the\s+)?(?:volume|audio|sound))\b", clean):
         return {"action": "volume_control", "arguments": {"action": "down", "amount": 10}, "description": "Decrease volume"}
 
     # 12. Brightness controls (uses 'value' matching ACTION_SCHEMAS['brightness_control']!)
     if any(p in clean for p in ("check brightness", "what is the brightness", "current brightness", "get brightness")):
         return {"action": "brightness_control", "arguments": {"action": "get"}, "description": "Check current screen brightness"}
+    m_bri_delta = re.search(r"(?:increase|raise|turn\s+up|decrease|lower|turn\s+down)\s+(?:the\s+)?(?:screen\s+)?brightness\s+by\s+(\d{1,3})\s*%?", clean)
+    if m_bri_delta:
+        amt = max(1, min(100, int(m_bri_delta.group(1))))
+        is_up = any(w in clean for w in ("increase", "raise", "turn up"))
+        return {
+            "action": "brightness_control",
+            "arguments": {"action": "up" if is_up else "down", "amount": amt},
+            "description": f"{'Increase' if is_up else 'Decrease'} brightness by {amt}%",
+        }
     m_bri = re.search(r"brightness\s+(?:to\s+|at\s+)?(\d{1,3})\s*%?", clean)
     if m_bri:
         lvl = max(0, min(100, int(m_bri.group(1))))
         return {"action": "brightness_control", "arguments": {"action": "set", "value": lvl}, "description": f"Set brightness to {lvl}%"}
-    if any(p in clean for p in ("brightness up", "increase brightness", "raise brightness", "brighter")):
+    if re.search(r"\b(?:brightness\s+up|brighter|(?:increase|raise|turn\s+up)\s+(?:the\s+)?(?:screen\s+)?brightness)\b", clean):
         return {"action": "brightness_control", "arguments": {"action": "up", "amount": 10}, "description": "Increase brightness"}
-    if any(p in clean for p in ("brightness down", "decrease brightness", "lower brightness", "dimmer", "darker")):
+    if re.search(r"\b(?:brightness\s+down|dimmer|darker|(?:decrease|lower|turn\s+down)\s+(?:the\s+)?(?:screen\s+)?brightness)\b", clean):
         return {"action": "brightness_control", "arguments": {"action": "down", "amount": 10}, "description": "Decrease brightness"}
 
     # 13. Screenshot, screen/document understanding, system status, offline capabilities & local knowledge/file search

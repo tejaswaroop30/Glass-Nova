@@ -1788,9 +1788,13 @@ class Nova(QMainWindow):
             self.open_main_window()
 
     def _handle_wake_word_qt(self):
-        trailing_cmd = getattr(self.wake_listener, 'last_command', '') if self.wake_listener else ''
-        if self.wake_listener:
-            self.wake_listener.last_command = ''
+        # Issue #4: Atomically consume trailing command from background wake-word thread
+        if self.wake_listener and hasattr(self.wake_listener, 'consume_last_command'):
+            trailing_cmd = self.wake_listener.consume_last_command()
+        else:
+            trailing_cmd = getattr(self.wake_listener, 'last_command', '') if self.wake_listener else ''
+            if self.wake_listener:
+                self.wake_listener.last_command = ''
 
         # Strict Text Mode lock: never auto-reactivate Nova bot, conversational mic, or voice mode
         if getattr(self, 'text_mode_active', False):
@@ -1826,6 +1830,10 @@ class Nova(QMainWindow):
                 self.mic_starting = True
                 self._voice_btn_text()
                 QTimer.singleShot(150, lambda c=trailing_cmd: self.send_cmd(cmd='wake_greet', command=c))
+            elif self.wake_enabled and self.wake_listener and not getattr(self, 'text_mode_active', False):
+                # Issue #3: Recover wake-word listening if backend failed to start
+                self.wake_listener.resume()
+                self._update_wake_badge(paused=False)
         elif trailing_cmd and self.backend_running():
             self.send_cmd(cmd='text', text=trailing_cmd)
 
@@ -2712,7 +2720,13 @@ class Nova(QMainWindow):
                     pass
         if msg:
             self.append_log(f"[SkyCore • {st}] {msg}")
-        self._sync_ultra_mode_button(st not in ('IDLE',))
+        # H6: Use explicit skycore_active flag when present so ABORTED/COMPLETED don't leave Ultra Mode stuck ON
+        is_ultra_on = (
+            bool(ev['skycore_active'])
+            if 'skycore_active' in ev
+            else (st not in ('IDLE', 'COMPLETED', 'ABORTED'))
+        )
+        self._sync_ultra_mode_button(is_ultra_on)
 
     def _sync_ultra_mode_button(self, active: bool):
         btn = getattr(self, 'chat_ultra_btn', None)
@@ -2774,8 +2788,14 @@ class Nova(QMainWindow):
 
     def toggle_skycore_ultra_mode(self):
         """One-click toggle between Basic Nova and SkyCore Ultra Mode."""
-        st = str((getattr(self, '_skycore_state', {}) or {}).get('state') or 'IDLE').upper()
-        want_on = st == 'IDLE'
+        sc_ev = getattr(self, '_skycore_state', {}) or {}
+        st = str(sc_ev.get('state') or 'IDLE').upper()
+        is_ultra_on = (
+            bool(sc_ev['skycore_active'])
+            if 'skycore_active' in sc_ev
+            else (st not in ('IDLE', 'COMPLETED', 'ABORTED'))
+        )
+        want_on = not is_ultra_on
         if self.ensure_backend():
             self.send_cmd(cmd='skycore_toggle_mode', active=want_on)
 

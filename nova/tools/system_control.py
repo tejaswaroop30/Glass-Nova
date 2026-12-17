@@ -13,6 +13,18 @@ def volume_control(action: str, steps: int = 2, value: int = None, amount: int =
     try:
         a = str(action).lower().strip().replace("-", "_").replace(" ", "_")
         if a in ("mute", "unmute", "toggle_mute", "toggle"):
+            # H8: Set explicit mute/unmute state via pycaw when available (avoid stateless toggle inversion)
+            if a in ("mute", "unmute"):
+                try:
+                    from pycaw.pycaw import AudioUtilities
+                    device = AudioUtilities.GetSpeakers()
+                    ep = getattr(device, "EndpointVolume", None)
+                    if ep is not None:
+                        want_mute = 1 if a == "mute" else 0
+                        ep.SetMute(want_mute, None)
+                        return _ok("Muted system audio." if want_mute else "Unmuted system audio.", muted=bool(want_mute))
+                except Exception:
+                    pass
             import pyautogui
             pyautogui.press("volumemute")
             return _ok("Toggled system volume mute.")

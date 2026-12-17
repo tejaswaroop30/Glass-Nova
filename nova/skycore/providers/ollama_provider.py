@@ -47,17 +47,23 @@ class OllamaProvider(SkyProvider):
         return self._ollama
 
     def _has_vision_model(self, force_refresh: bool = False) -> bool:
-        # M22: Cache vision-model probe (10s TTL) so reading .capabilities avoids repeated blocking HTTP I/O
+        # M4/M22: Thread-safe 10s TTL vision-model probe cache
         now = time.monotonic()
-        if not force_refresh and self._vision_cache is not None and (now - self._vision_cache_ts) < 10.0:
-            return self._vision_cache
+        lock = getattr(self, "_vision_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._vision_lock = lock
+        with lock:
+            if not force_refresh and self._vision_cache is not None and (now - self._vision_cache_ts) < 10.0:
+                return self._vision_cache
         try:
             client = self._get_client()
             has_vis = bool(client.select_best_model(vision=True, max_vram_gb=self._max_vram_gb))
         except Exception:
             has_vis = False
-        self._vision_cache = has_vis
-        self._vision_cache_ts = now
+        with lock:
+            self._vision_cache = has_vis
+            self._vision_cache_ts = now
         return has_vis
 
     @property
@@ -171,14 +177,28 @@ class OllamaProvider(SkyProvider):
                     return {"ok": False, "cancelled": True, "error": "Cancelled while waiting for local VRAM lock."}
                 if time.monotonic() >= deadline:
                     return {"ok": False, "timed_out": True, "error": "Timed out while waiting for local VRAM lock."}
-                return client.chat(
-                    messages=messages,
-                    model=chosen_model,
-                    temperature=float(request.temperature),
-                    num_ctx=num_ctx,
-                    keep_alive=keep_alive,
-                    cpu_fallback=True,
-                )
+                chat_kwargs: Dict[str, Any] = {
+                    "messages": messages,
+                    "model": chosen_model,
+                    "temperature": float(request.temperature),
+                    "num_ctx": num_ctx,
+                    "keep_alive": keep_alive,
+                    "cpu_fallback": True,
+                }
+                # M5: Bound Ollama HTTP call to remaining deadline and request JSON format when supported
+                rem_chat = max(1.0, deadline - time.monotonic())
+                try:
+                    import inspect as _inspect
+                    sig = _inspect.signature(client.chat)
+                    params = sig.parameters
+                    has_kw = any(p.kind == _inspect.Parameter.VAR_KEYWORD for p in params.values())
+                    if "timeout" in params or has_kw:
+                        chat_kwargs["timeout"] = rem_chat
+                    if request.require_json and ("format" in params or has_kw):
+                        chat_kwargs["format"] = "json"
+                except Exception:
+                    pass
+                return client.chat(**chat_kwargs)
             finally:
                 self._local_lock.release()
 

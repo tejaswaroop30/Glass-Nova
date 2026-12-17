@@ -36,6 +36,7 @@ REFLEX_ALLOWED_ACTIONS: FrozenSet[str] = frozenset({
     "calculator_operation",
     "open_folder",
     "list_folder",
+    "open_file",
     "clipboard_control",
     "open_url",
     "search_web",
@@ -71,6 +72,7 @@ _SKIP_SHORTCUT_KEYWORDS: Tuple[str, ...] = (
     "uninstall", "readme", "help", "documentation", "manual", "website",
     "release notes", "license", "changelog", "repair", "installer", "setup",
     "debug", "command prompt", "powershell", "developer command",
+    "prompt", "msys", "cygwin", "mintty",
 )
 
 _SUPPORTED_REFLEX_FOLDERS: FrozenSet[str] = frozenset({
@@ -126,12 +128,16 @@ _MULTI_STEP_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Stricter guard for search queries inside instant web/YouTube shortcuts
+# Stricter guard for search queries inside instant web/YouTube shortcuts (H3)
 _QUERY_MULTI_STEP_RE = re.compile(
     r"(?:"
     r"[\n;]"
     r"|\.\s+"
-    r"|\b(?:then|afterwards|and\s+(?:open|click|play|close|write|type|send|download|subscribe|like|mute|unmute|switch|go|visit))\b"
+    r"|,\s*(?:then|and|after|next)\b"
+    r"|\b(?:then|afterwards|after|before|also|until|once)\b"
+    r"|\band\s+(?:open|click|play|close|write|type|send|download|subscribe|like|mute|unmute|switch|go|visit|"
+    r"tell|summarize|explain|copy|paste|save|set|increase|decrease|turn|take|scroll|pause|stop|check|read|show|find|reply|message|email)\b"
+    r"|\bto\s+(?:check|open|search|write|type|find|play|send|click|fill|login|log\s+in|sign\s+in|watch|read|download|summarize|explain|reply|message|email)\b"
     r")",
     re.IGNORECASE,
 )
@@ -149,13 +155,19 @@ _DYNAMIC_OPEN_APP_RE = re.compile(
 )
 
 _WEB_YT_OPEN_SEARCH_RE = re.compile(
-    r"^(?:(?:open|go\s+to|launch)\s+youtube\s+and\s+search(?:\s+for)?|(?:search\s+youtube|youtube\s+search)(?:\s+for)?)\s+(.+)$"
+    r"^(?:(?:open|go\s+to|launch)\s+youtube(?:\s+and)?\s+search(?:\s+for)?|(?:search\s+youtube|youtube\s+search)(?:\s+for)?)\s+(.+)$"
+)
+_WEB_YT_SEARCH_ON_RE = re.compile(
+    r"^search(?:\s+for)?\s+(.+?)\s+(?:on|in)\s+youtube$"
 )
 _WEB_YT_PLAY_RE = re.compile(
     r"^play\s+(.+?)\s+on\s+youtube$"
 )
 _WEB_GOOGLE_SEARCH_RE = re.compile(
-    r"^(?:(?:open|go\s+to|launch)\s+google\s+and\s+search(?:\s+for)?|(?:search\s+(?:google|the\s+web|web)|google\s+search)(?:\s+for)?|google)\s+(.+)$"
+    r"^(?:(?:open|go\s+to|launch)\s+google(?:\s+and)?\s+search(?:\s+for)?|(?:search\s+(?:google|the\s+web|web)|google\s+search)(?:\s+for)?|google)\s+(.+)$"
+)
+_WEB_GOOGLE_SEARCH_ON_RE = re.compile(
+    r"^search(?:\s+for)?\s+(.+?)\s+(?:on|in)\s+google$"
 )
 _WEB_SITE_OPEN_RE = re.compile(
     r"^(?:open|launch|go\s+to|visit)\s+(?:the\s+)?([a-z0-9 ]{2,30}?)(?:\s+(?:website|site|page))?$"
@@ -211,6 +223,15 @@ _EXACT_ACTION_PATTERNS: Dict[str, Tuple[re.Pattern[str], ...]] = {
     "list_folder": (
         re.compile(r"^(?:list|what\s+is\s+in)\s+(?:the\s+)?(?:downloads|documents|desktop|pictures|music|videos|workspace)(?:\s+folder)?$"),
     ),
+    "open_file": (
+        re.compile(
+            r"^(?:open|show)\s+(?:the\s+)?(?:file\s+|document\s+)?[a-z0-9 _.\-]{1,80}\."
+            r"(?:pdf|txt|md|csv|json|yaml|yml|log|doc|docx|xls|xlsx|ppt|pptx|rtf|odt|"
+            r"png|jpg|jpeg|webp|bmp|gif|svg|mp4|mkv|avi|mov|webm|mp3|wav|flac|m4a|ogg|py|html|htm|css)$"
+        ),
+        re.compile(r"^(?:open|show)\s+(?:the\s+)?(?:file|document)\s+[a-z0-9 _.\-]{2,80}$"),
+        re.compile(r"^(?:open|show)\s+(?:the\s+)?[a-z0-9 _.\-]{2,60}\s+(?:pdf|docx|doc|txt|csv|xlsx|pptx)$"),
+    ),
     "clipboard_control": (
         re.compile(r"^(?:read|show|clear|empty)\s+(?:my\s+)?clipboard$"),
         re.compile(r"^(?:open\s+)?clipboard\s+history$"),
@@ -228,6 +249,7 @@ _SHELL_UNSAFE_CHARS_RE = re.compile(r"[\\/:*?\"<>|;&`$]")
 
 _INSTALLED_APPS_LOCK = threading.Lock()
 _INSTALLED_APPS_CACHE: Optional[Dict[str, str]] = None
+_INSTALLED_APP_PATHS_CACHE: Dict[str, str] = {}
 
 
 def _default_start_menu_dirs() -> Tuple[Path, ...]:
@@ -251,13 +273,11 @@ def _clean_shortcut_app_name(stem: str) -> str:
     return name
 
 
-def discover_installed_start_menu_apps(extra_dirs: Optional[Iterable[Path]] = None) -> Dict[str, str]:
-    """Scan Windows Start Menu .lnk shortcuts into a {normalized_key: display_name} map.
-
-    Runs in pure Python (no PowerShell/COM) and excludes shells, uninstallers, and docs shortcuts.
-    """
+def _scan_start_menu_entries(extra_dirs: Optional[Iterable[Path]] = None) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Scan Windows Start Menu .lnk shortcuts into (display_map, path_map)."""
     roots = tuple(Path(d) for d in extra_dirs) if extra_dirs is not None else _default_start_menu_dirs()
     apps: Dict[str, str] = {}
+    paths: Dict[str, str] = {}
     for root in roots:
         if not root.is_dir():
             continue
@@ -272,40 +292,85 @@ def discover_installed_start_menu_apps(extra_dirs: Optional[Iterable[Path]] = No
                     if _SHELL_UNSAFE_CHARS_RE.search(display) or "--" in display or " -" in display:
                         continue
                     key = display.lower()
-                    if key in _BLOCKED_REFLEX_APPS:
-                        continue
-                    first_tok = key.split()[0] if key.split() else ""
-                    if first_tok in _BLOCKED_REFLEX_APPS:
+                    # L1: Reject blocked shells anywhere in multi-word shortcut names (e.g. "Cygwin Terminal")
+                    if key in _BLOCKED_REFLEX_APPS or any(tok in _BLOCKED_REFLEX_APPS for tok in key.split()):
                         continue
                     if any(skip in key for skip in _SKIP_SHORTCUT_KEYWORDS):
                         continue
-                    apps.setdefault(key, display)
+                    if key not in apps:
+                        apps[key] = display
+                        paths[key] = str(Path(dirpath) / fname)
         except Exception:
             continue
+    return apps, paths
+
+
+def discover_installed_start_menu_apps(extra_dirs: Optional[Iterable[Path]] = None) -> Dict[str, str]:
+    """Scan Windows Start Menu .lnk shortcuts into a {normalized_key: display_name} map.
+
+    Runs in pure Python (no PowerShell/COM) and excludes shells, uninstallers, and docs shortcuts.
+    """
+    apps, _paths = _scan_start_menu_entries(extra_dirs=extra_dirs)
     return apps
 
 
 def get_installed_apps_cache(force_refresh: bool = False) -> Dict[str, str]:
-    """Return the thread-safe cached installed Start Menu apps mapping."""
-    global _INSTALLED_APPS_CACHE
+    """Return the thread-safe cached installed Start Menu apps mapping (scans outside lock — M3)."""
+    global _INSTALLED_APPS_CACHE, _INSTALLED_APP_PATHS_CACHE
+    with _INSTALLED_APPS_LOCK:
+        if _INSTALLED_APPS_CACHE is not None and not force_refresh:
+            return dict(_INSTALLED_APPS_CACHE)
+    apps, paths = _scan_start_menu_entries()
     with _INSTALLED_APPS_LOCK:
         if _INSTALLED_APPS_CACHE is None or force_refresh:
-            _INSTALLED_APPS_CACHE = discover_installed_start_menu_apps()
+            _INSTALLED_APPS_CACHE = apps
+            _INSTALLED_APP_PATHS_CACHE = paths
         return dict(_INSTALLED_APPS_CACHE)
+
+
+def resolve_installed_start_menu_shortcut(app_name: str) -> Optional[str]:
+    """H4: Return the verified Start Menu .lnk path for an installed app if it exists safely under Start Menu."""
+    key = " ".join(str(app_name or "").strip().lower().split())
+    if not key or key in _BLOCKED_REFLEX_APPS or any(tok in _BLOCKED_REFLEX_APPS for tok in key.split()):
+        return None
+    get_installed_apps_cache()
+    with _INSTALLED_APPS_LOCK:
+        lnk = _INSTALLED_APP_PATHS_CACHE.get(key)
+    if not lnk:
+        return None
+    p = Path(lnk)
+    if not p.is_file() or p.suffix.lower() != ".lnk":
+        return None
+    try:
+        resolved = p.resolve()
+        for root in _default_start_menu_dirs():
+            try:
+                resolved.relative_to(root.resolve())
+                return str(resolved)
+            except ValueError:
+                continue
+    except Exception:
+        return None
+    return None
 
 
 def refresh_installed_apps_cache(override_map: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """Refresh (or inject for tests) the installed Start Menu apps cache."""
-    global _INSTALLED_APPS_CACHE
+    global _INSTALLED_APPS_CACHE, _INSTALLED_APP_PATHS_CACHE
+    if override_map is not None:
+        cleaned = {
+            str(k).strip().lower(): str(v).strip()
+            for k, v in override_map.items()
+            if str(k).strip() and str(v).strip()
+        }
+        with _INSTALLED_APPS_LOCK:
+            _INSTALLED_APPS_CACHE = cleaned
+            _INSTALLED_APP_PATHS_CACHE = {}
+            return dict(_INSTALLED_APPS_CACHE)
+    apps, paths = _scan_start_menu_entries()
     with _INSTALLED_APPS_LOCK:
-        if override_map is not None:
-            _INSTALLED_APPS_CACHE = {
-                str(k).strip().lower(): str(v).strip()
-                for k, v in override_map.items()
-                if str(k).strip() and str(v).strip()
-            }
-        else:
-            _INSTALLED_APPS_CACHE = discover_installed_start_menu_apps()
+        _INSTALLED_APPS_CACHE = apps
+        _INSTALLED_APP_PATHS_CACHE = paths
         return dict(_INSTALLED_APPS_CACHE)
 
 
@@ -360,8 +425,8 @@ def _match_web_or_search_reflex(clean: str, raw_goal: str = "") -> Optional[Dict
     if not clean or "\n" in clean or ";" in clean:
         return None
 
-    # 1. Instant YouTube search ("open YouTube and search for music", "search YouTube for lo-fi")
-    m_yt_s = _WEB_YT_OPEN_SEARCH_RE.fullmatch(clean)
+    # 1. Instant YouTube search ("open YouTube [and] search for music", "search YouTube for lo-fi", "search music on YouTube")
+    m_yt_s = _WEB_YT_OPEN_SEARCH_RE.fullmatch(clean) or _WEB_YT_SEARCH_ON_RE.fullmatch(clean)
     if m_yt_s:
         query = m_yt_s.group(1).strip(" .,!?;:\"'")
         if query and not _QUERY_MULTI_STEP_RE.search(query):
@@ -384,36 +449,22 @@ def _match_web_or_search_reflex(clean: str, raw_goal: str = "") -> Optional[Dict
             }
         return None
 
-    # 3. Instant Google / Web search ("search Google for Python", "google weather in Hyderabad")
-    m_g = _WEB_GOOGLE_SEARCH_RE.fullmatch(clean)
-    if m_g:
-        query = m_g.group(1).strip(" .,!?;:\"'")
-        if query and not _QUERY_MULTI_STEP_RE.search(query):
-            return {
-                "action": "search_web",
-                "arguments": {"query": query},
-                "description": f"Search Google for '{query}'",
-            }
-        return None
+    # 3. Instant Google / Web search ("search Google for Python", "open Google search for ...", "search ... on Google")
+    # H3: Never hijack known app aliases ("google chrome") or known web shortcuts ("google drive")
+    if not re.fullmatch(_APP_ALIAS_PATTERN, clean) and clean not in _KNOWN_WEB_SHORTCUTS:
+        m_g = _WEB_GOOGLE_SEARCH_RE.fullmatch(clean) or _WEB_GOOGLE_SEARCH_ON_RE.fullmatch(clean)
+        if m_g:
+            query = m_g.group(1).strip(" .,!?;:\"'")
+            if query and not _QUERY_MULTI_STEP_RE.search(query):
+                return {
+                    "action": "search_web",
+                    "arguments": {"query": query},
+                    "description": f"Search Google for '{query}'",
+                }
+            return None
 
-    # Remaining website opens must not contain multi-step or purpose clauses
-    if _MULTI_STEP_RE.search(clean):
-        return None
-
-    # 4. Known website shortcuts ("open Gmail", "open GitHub", "open YouTube")
-    m_site = _WEB_SITE_OPEN_RE.fullmatch(clean)
-    if m_site:
-        site_key = " ".join(m_site.group(1).split()).strip()
-        hit = _KNOWN_WEB_SHORTCUTS.get(site_key)
-        if hit is not None:
-            url, label = hit
-            return {
-                "action": "open_url",
-                "arguments": {"url": url},
-                "description": f"Open {label}",
-            }
-
-    # 5. Direct domain opens ("open github.com", "go to openai.com") — preserve URL path case
+    # 4. Direct domain opens ("open github.com", "open github.com/org/this-and-that")
+    # L2: Checked before _MULTI_STEP_RE so URL paths/hosts containing 'and'/'plus' are allowed
     raw_clean = _strip_polite_prefix_preserve_case(raw_goal) if raw_goal else clean
     m_dom = _WEB_DOMAIN_OPEN_RE.fullmatch(raw_clean)
     if m_dom:
@@ -425,6 +476,23 @@ def _match_web_or_search_reflex(clean: str, raw_goal: str = "") -> Optional[Dict
                 "action": "open_url",
                 "arguments": {"url": f"https://{normalized_target}"},
                 "description": f"Open https://{normalized_target}",
+            }
+
+    # Remaining website opens must not contain multi-step or purpose clauses
+    if _MULTI_STEP_RE.search(clean):
+        return None
+
+    # 5. Known website shortcuts ("open Gmail", "open GitHub", "open YouTube")
+    m_site = _WEB_SITE_OPEN_RE.fullmatch(clean)
+    if m_site:
+        site_key = " ".join(m_site.group(1).split()).strip()
+        hit = _KNOWN_WEB_SHORTCUTS.get(site_key)
+        if hit is not None:
+            url, label = hit
+            return {
+                "action": "open_url",
+                "arguments": {"url": url},
+                "description": f"Open {label}",
             }
 
     return None
@@ -501,6 +569,15 @@ def _validate_reflex_arguments(action_name: str, args: Dict[str, Any]) -> Tuple[
         path = str(args.get("path") or "").strip().lower()
         if path not in _SUPPORTED_REFLEX_FOLDERS:
             return False, f"Folder '{path}' is not a verified Reflex folder."
+        return True, "ok"
+
+    if action_name == "open_file":
+        fpath = str(args.get("path") or "").strip()
+        if not (1 <= len(fpath) <= 120) or _SHELL_UNSAFE_CHARS_RE.search(fpath):
+            return False, f"Invalid reflex file path: {fpath!r}."
+        low_p = fpath.lower()
+        if any(low_p.endswith(ext) for ext in (".exe", ".bat", ".cmd", ".ps1", ".msi", ".vbs", ".js", ".lnk", ".reg", ".scr")):
+            return False, f"Blocked executable extension in open_file reflex: {fpath!r}."
         return True, "ok"
 
     if action_name == "window_control":
@@ -635,4 +712,5 @@ __all__ = [
     "match_skycore_reflex",
     "prewarm_installed_apps_cache_async",
     "refresh_installed_apps_cache",
+    "resolve_installed_start_menu_shortcut",
 ]

@@ -144,6 +144,16 @@ class TestSkyCoreReflexUpgrade2InstantWebShortcuts(unittest.TestCase):
         self.assertEqual(act_yt_s.action, "play_youtube")
         self.assertEqual(act_yt_s.arguments, {"query": "lo-fi beats", "action": "search"})
 
+        act_yt_no_and = match_skycore_reflex("open youtube search for fa fa fa song")
+        self.assertIsNotNone(act_yt_no_and)
+        self.assertEqual(act_yt_no_and.action, "play_youtube")
+        self.assertEqual(act_yt_no_and.arguments, {"query": "fa fa fa song", "action": "search"})
+
+        act_yt_on = match_skycore_reflex("search fa fa fa song on youtube")
+        self.assertIsNotNone(act_yt_on)
+        self.assertEqual(act_yt_on.action, "play_youtube")
+        self.assertEqual(act_yt_on.arguments, {"query": "fa fa fa song", "action": "search"})
+
         act_yt_p = match_skycore_reflex("Play intergalactic jazz on YouTube")
         self.assertIsNotNone(act_yt_p)
         self.assertEqual(act_yt_p.action, "play_youtube")

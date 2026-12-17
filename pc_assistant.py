@@ -1092,7 +1092,11 @@ skycore_safety_gate = _SkySafetyGate(
     permission_manager=permissions,
     confirm_high_risk=_skycore_confirm_high_risk,
 )
-skycore_grounding = _HybridGroundingEngine()
+skycore_grounding = _HybridGroundingEngine(
+    uia_first=True,
+    vision_max_dimension=1024,
+    vision_jpeg_quality=65,
+)
 skycore_uia_executor = _BackgroundUIAExecutor(
     grounding=skycore_grounding,
     safety_gate=skycore_safety_gate,
@@ -1277,7 +1281,7 @@ def parse_skycore_trigger(text: str, skycore_active: bool = False) -> tuple[str,
     raw_norm = re.sub(r"\bsky\s+core\b", "SkyCore", raw, flags=re.IGNORECASE)
     raw_norm = re.sub(r"^(?:hey\s+nova|nova)[,\s]+", "", raw_norm, flags=re.IGNORECASE).strip()
     m = re.match(
-        r"^(?:(?:switch|change)\s+to\s+(?:nova\s+)?(?:skycore|ultra)(?:\s+mode)?|use\s+(?:nova\s+)?(?:skycore|ultra(?:\s+mode)?)\s+to|ask\s+(?:nova\s+)?(?:skycore|ultra(?:\s+mode)?)\s+to|(?:skycore|ultra\s+mode))\s*[:,\-]?\s+(.+)$",
+        r"^(?:(?:switch|change)\s+to\s+(?:nova\s+)?(?:skycore|ultra)(?:\s+mode)?(?:\s+(?:and|to))?|use\s+(?:nova\s+)?(?:skycore|ultra(?:\s+mode)?)\s+to|ask\s+(?:nova\s+)?(?:skycore|ultra(?:\s+mode)?)\s+to|(?:skycore|ultra\s+mode))\s*[:,\-]?\s+(.+)$",
         raw_norm,
         flags=re.IGNORECASE,
     )
@@ -1302,6 +1306,7 @@ def skycore_control(action: str, goal: str = "") -> dict:
             goal="SkyCore Autonomous Mode",
             state="READY",
             active=True,
+            skycore_active=True,
             current_step=0,
             max_steps=0,
             last_message="SkyCore active — tell me a desktop task or say 'Exit SkyCore'.",
@@ -1315,7 +1320,7 @@ def skycore_control(action: str, goal: str = "") -> dict:
         _skycore_mode_state["skycore_active"] = False
         if skycore_engine.is_active:
             skycore_engine.abort("Exited SkyCore mode.")
-        emit("skycore_state", run_id="", goal="", state="IDLE", active=False, current_step=0, max_steps=0, last_message="Returned to normal Nova mode.")
+        emit("skycore_state", run_id="", goal="", state="IDLE", active=False, skycore_active=False, current_step=0, max_steps=0, last_message="Returned to normal Nova mode.")
         emit("log", text="[SkyCore Diag] trigger=deactivate source=tool state=IDLE")
         reply = "Returned to normal Nova mode."
         emit("model", text=reply)
@@ -1331,9 +1336,22 @@ def skycore_control(action: str, goal: str = "") -> dict:
             emit("turn_end", interrupted=False)
             return {"ok": True, "verified": True, "message": reply}
         _skycore_mode_state["notify_chat"] = True
-        sc_planner = _SkyCoreModelPlanner(orchestrator=skycore_orchestrator)
-        skycore_engine.start_task_async(clean_goal, sc_planner, config=_SkyTaskConfig())
-        emit("log", text="[SkyCore Diag] trigger=run source=tool")
+        try:
+            reflex_act = _match_skycore_reflex(clean_goal)
+            if reflex_act is not None:
+                skycore_engine.start_task_async(
+                    clean_goal,
+                    [reflex_act],
+                    observer=lambda _step: {},
+                    config=_SkyTaskConfig(max_steps=1, enable_emergency_stop=False, enable_takeover_detection=False),
+                )
+                emit("log", text=f"[SkyCore Diag] trigger=run routed=reflex action={reflex_act.action} source=tool")
+            else:
+                sc_planner = _SkyCoreModelPlanner(orchestrator=skycore_orchestrator)
+                skycore_engine.start_task_async(clean_goal, sc_planner, config=_SkyTaskConfig())
+                emit("log", text="[SkyCore Diag] trigger=run source=tool")
+        except Exception as exc:
+            return {"ok": False, "verified": False, "message": f"SkyCore could not start task: {exc}"}
         reply = f"SkyCore started: {clean_goal}"
         emit("model", text=reply)
         emit("turn_end", interrupted=False)
@@ -1789,7 +1807,8 @@ class LiveManager:
                         sc_k, _sc_g = parse_skycore_trigger(self._live_skycore_buf, skycore_active=False)
                         if sc_k != "none":
                             sc_candidate = self._live_skycore_buf
-                    if sc_k != "none":
+                    # M11: On incremental Live chunks, avoid firing truncated 1-word inline 'run' goals mid-sentence
+                    if sc_k != "none" and not (sc_k == "run" and len(str(_sc_g or "").split()) < 2):
                         self._live_skycore_buf = ""
                         self._suppress_model_turn_until = time.monotonic() + 4.5
                         self.player.interrupt()
@@ -2441,12 +2460,22 @@ class LiveManager:
                 goal="SkyCore Autonomous Mode",
                 state="READY",
                 active=True,
+                skycore_active=True,
                 current_step=0,
                 max_steps=0,
                 last_message="SkyCore active — tell me a desktop task or say 'Exit SkyCore'.",
             )
             emit("log", text=f"[SkyCore Diag] activation=success state=READY source={source}")
-            reply = "Switched to Nova SkyCore autonomous mode. Describe your desktop task, or say 'Exit SkyCore' to return to normal Nova mode."
+            vosk_warn = ""
+            # H7: Warn user clearly if local Vosk model is unavailable for Ultra Mode voice input
+            if from_voice and callable(getattr(self, "_get_offline_vosk_recognizer", None)):
+                try:
+                    if self._get_offline_vosk_recognizer() is None:
+                        vosk_warn = " (Local Vosk voice model not installed — use chat, the Floating Pill, or Ctrl+Shift+U.)"
+                        emit("log", text="[SkyCore Warn] Ultra Mode voice input requires local Vosk model.")
+                except Exception:
+                    pass
+            reply = f"Switched to Nova SkyCore autonomous mode. Describe your desktop task, or say 'Exit SkyCore' to return to normal Nova mode.{vosk_warn}"
             emit("model", text=reply)
             emit("turn_end", interrupted=False)
             if from_voice and self.voice_output:
@@ -2505,7 +2534,11 @@ class LiveManager:
                         sc_goal,
                         [reflex_act],
                         observer=lambda _step: {},
-                        config=_SkyTaskConfig(max_steps=1),
+                        config=_SkyTaskConfig(
+                            max_steps=1,
+                            enable_emergency_stop=False,
+                            enable_takeover_detection=False,
+                        ),
                     )
                     emit("log", text=f"[SkyCore Diag] routed=reflex action={reflex_act.action} source={source} ai_mode={cur_mode}")
                 else:
@@ -3322,11 +3355,12 @@ class LiveManager:
                         skycore_engine.start_task_async(sc_goal, sc_actions, config=sc_cfg)
                 elif cmd == "skycore_providers":
                     _skycore_mode_state["mode"] = getattr(self, "_preferred_ai_mode", "hybrid")
+                    prov_list = await asyncio.to_thread(skycore_provider_registry.describe_all, False)
                     emit(
                         "skycore_providers",
                         mode=skycore_orchestrator.get_operating_mode(),
                         default_provider=skycore_provider_config.default_provider,
-                        providers=skycore_provider_registry.describe_all(include_availability=False),
+                        providers=prov_list,
                     )
                 elif cmd == "skycore_provider_config":
                     new_def = str(msg.get("default_provider") or "").strip().lower()
@@ -3334,11 +3368,12 @@ class LiveManager:
                         skycore_provider_config.default_provider = new_def
                         _save_skycore_provider_config(skycore_provider_config)
                     _skycore_mode_state["mode"] = getattr(self, "_preferred_ai_mode", "hybrid")
+                    prov_list = await asyncio.to_thread(skycore_provider_registry.describe_all, False)
                     emit(
                         "skycore_providers",
                         mode=skycore_orchestrator.get_operating_mode(),
                         default_provider=skycore_provider_config.default_provider,
-                        providers=skycore_provider_registry.describe_all(include_availability=False),
+                        providers=prov_list,
                     )
                 elif cmd == "skycore_mcp_status":
                     emit(

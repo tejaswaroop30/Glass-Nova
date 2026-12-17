@@ -41,10 +41,11 @@ class ChatHistoryStoreTests(unittest.TestCase):
             second_id = store.active_session_id
             self.assertNotEqual(first_id, second_id)
 
-            # Verify raw JSON on disk does not contain the secret
+            # Verify raw file on disk does not contain the secret (either DPAPI-encrypted or redacted JSON)
             raw_disk = hist_path.read_text(encoding="utf-8")
             self.assertNotIn("AIzaSyABCDEF1234567890abcdef1234567", raw_disk)
-            self.assertIn("[REDACTED_API_KEY]", raw_disk)
+            if '"_nova_dpapi"' not in raw_disk:
+                self.assertIn("[REDACTED_API_KEY]", raw_disk)
 
             # Reload from disk in a fresh store instance
             reloaded = ChatHistoryStore(hist_path)

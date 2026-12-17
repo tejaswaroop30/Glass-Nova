@@ -105,7 +105,8 @@ class GeminiProvider(SkyProvider):
         name = type(exc).__name__.lower()
         if "401" in msg or "403" in msg or "api key" in msg or "unauthenticated" in msg or "permission" in msg:
             return ProviderErrorKind.AUTH
-        if "429" in msg or "quota" in msg or "resource_exhausted" in msg or "rate" in msg:
+        import re as _re
+        if _re.search(r"\b(?:429|quota|resource_exhausted|rate[\s_-]*limit|too\s+many\s+requests)\b", msg):
             return ProviderErrorKind.RATE_LIMIT
         if "timeout" in msg or "timed out" in msg or "deadline" in msg:
             return ProviderErrorKind.TIMEOUT
@@ -191,12 +192,14 @@ class GeminiProvider(SkyProvider):
 
         def _make_gen_config(m_name: str) -> Any:
             kw = dict(base_config_kwargs)
-            # Only disable thinking tokens on Gemini 2.5+/3.x thinking models (2.0-flash rejects thinking_config)
+            # M6: Only disable thinking tokens on flash/lite 2.5+/3.x models (2.5-pro & 2.0-flash reject budget=0)
+            m_low = m_name.lower()
             if (
                 request.require_json
                 and genai_types is not None
                 and hasattr(genai_types, "ThinkingConfig")
-                and any(tag in m_name.lower() for tag in ("2.5", "3.0", "3.1", "3.5", "3.8"))
+                and "pro" not in m_low
+                and any(tag in m_low for tag in ("2.5", "3.0", "3.1", "3.5", "3.8"))
             ):
                 try:
                     kw["thinking_config"] = genai_types.ThinkingConfig(thinking_budget=0)

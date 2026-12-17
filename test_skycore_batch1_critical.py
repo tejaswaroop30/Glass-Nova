@@ -102,6 +102,7 @@ class TestBatch1CriticalAuditFixes(unittest.TestCase):
             with patch.object(pa.ducker, "start", return_value=None):
                 mgr = pa.LiveManager(None)
             mgr.session = _FakeSession()
+            mgr.mic_on = True
             mgr.ready.set()
             pa._skycore_mode_state["skycore_active"] = True
             pa._mic_stream_state["mute_until"] = 0.0

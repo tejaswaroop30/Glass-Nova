@@ -346,11 +346,15 @@ class _PersistentUIAWorker:
         step = max(0.005, min(0.05, float(poll_interval_s)))
         while not done.is_set():
             if abort_event is not None and abort_event.is_set():
-                # Detach wedged worker so next call gets a fresh MTA worker
+                # Detach wedged worker so next call gets a fresh MTA worker; enqueue None sentinel so it exits once unblocked
                 with self._lock:
                     if self._q is q:
                         self._q = None
                         self._thread = None
+                try:
+                    q.put_nowait(None)
+                except Exception:
+                    pass
                 return False, None, "aborted"
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -358,6 +362,10 @@ class _PersistentUIAWorker:
                     if self._q is q:
                         self._q = None
                         self._thread = None
+                try:
+                    q.put_nowait(None)
+                except Exception:
+                    pass
                 return False, None, "timeout"
             done.wait(timeout=min(step, remaining))
 
@@ -393,6 +401,110 @@ def _compute_fingerprint(raw_bytes: bytes) -> str:
     return hashlib.sha256(raw_bytes).hexdigest()[:24]
 
 
+def _compute_uia_fingerprint(window_title: str, targets: Sequence[GroundedTarget]) -> str:
+    """Deterministic fingerprint for UIA-only observations (supports stale-target checks without screenshots)."""
+    parts = [str(window_title or "")[:120]]
+    for t in targets[:40]:
+        parts.append(f"{t.control_type}:{t.name[:40]}:{t.rect.left},{t.rect.top},{t.rect.right},{t.rect.bottom}")
+    return hashlib.sha256("|".join(parts).encode("utf-8", errors="ignore")).hexdigest()[:24]
+
+
+def _lightweight_window_meta(hwnd: int) -> Dict[str, Any]:
+    """Collect active window title and DPI-aware monitor bounds without capturing a screenshot (~0.1ms)."""
+    title = ""
+    sw, sh = 1920, 1080
+    ox, oy = 0, 0
+    if sys.platform == "win32":
+        try:
+            try:
+                from screen_agent import ensure_dpi_awareness
+                ensure_dpi_awareness()
+            except Exception:
+                pass
+            user32 = ctypes.windll.user32
+            sw = int(user32.GetSystemMetrics(0) or 1920)
+            sh = int(user32.GetSystemMetrics(1) or 1080)
+            if hwnd:
+                buf = ctypes.create_unicode_buffer(256)
+                length = int(user32.GetWindowTextW(ctypes.c_void_p(int(hwnd)), buf, 256) or 0)
+                if length > 0:
+                    title = buf.value.strip()
+                # H1: Resolve exact monitor bounds for secondary monitors via MonitorFromWindow + GetMonitorInfoW
+                try:
+                    class _RECT(ctypes.Structure):
+                        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+                    class _MONITORINFO(ctypes.Structure):
+                        _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", ctypes.c_ulong)]
+
+                    hmon = user32.MonitorFromWindow(ctypes.c_void_p(int(hwnd)), 2)  # MONITOR_DEFAULTTONEAREST
+                    if hmon:
+                        mi = _MONITORINFO()
+                        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+                        if user32.GetMonitorInfoW(ctypes.c_void_p(hmon), ctypes.byref(mi)):
+                            mw = int(mi.rcMonitor.right - mi.rcMonitor.left)
+                            mh = int(mi.rcMonitor.bottom - mi.rcMonitor.top)
+                            if mw > 0 and mh > 0:
+                                ox = int(mi.rcMonitor.left)
+                                oy = int(mi.rcMonitor.top)
+                                sw = mw
+                                sh = mh
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return {
+        "active_window": title,
+        "screen_width": sw,
+        "screen_height": sh,
+        "image_width": sw,
+        "image_height": sh,
+        "origin_x": ox,
+        "origin_y": oy,
+        "target_hwnd": int(hwnd or 0),
+    }
+
+
+def downscale_vision_snapshot(
+    image_bytes: bytes,
+    screen_meta: Dict[str, Any],
+    max_dimension: int = 1024,
+    quality: int = 68,
+) -> Tuple[bytes, Dict[str, Any]]:
+    """Resize a vision screenshot to <= max_dimension while keeping DPI/multi-monitor metadata exact.
+
+    Updates screen_meta['image_width'] and screen_meta['image_height'] so BoundingRect.to_image_coords()
+    stays pixel-accurate across any DPI scale or monitor offset.
+    """
+    meta = dict(screen_meta or {})
+    if not image_bytes or max_dimension <= 0:
+        return image_bytes or b"", meta
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(image_bytes)) as src:
+            w, h = src.size
+            if w <= 0 or h <= 0:
+                return image_bytes, meta
+            max_dim = max(320, int(max_dimension))
+            if max(w, h) <= max_dim:
+                # M9: Always sync image_width/image_height to actual decoded dimensions
+                meta["image_width"] = w
+                meta["image_height"] = h
+                return image_bytes, meta
+            scale = max_dim / float(max(w, h))
+            new_w = max(1, int(round(w * scale)))
+            new_h = max(1, int(round(h * scale)))
+            resized = src.convert("RGB").resize((new_w, new_h), Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            resized.save(out, format="JPEG", quality=max(40, min(90, int(quality))))
+            meta["image_width"] = new_w
+            meta["image_height"] = new_h
+            meta["downscaled_from"] = [w, h]
+            return out.getvalue(), meta
+    except Exception:
+        return image_bytes, meta
+
+
 def annotate_set_of_mark(
     image_bytes: bytes,
     targets: Sequence[GroundedTarget],
@@ -423,7 +535,7 @@ def annotate_set_of_mark(
             draw.rectangle([bx1, by1, bx2, by2], fill=(12, 22, 38), outline=color, width=1)
             draw.text((bx1 + 4, by1 + 2), label, fill=(255, 255, 255))
         out = io.BytesIO()
-        img.save(out, format="JPEG", quality=80)
+        img.save(out, format="JPEG", quality=72)
         return out.getvalue()
     except Exception:
         return image_bytes
@@ -551,6 +663,10 @@ class HybridGroundingEngine:
         uia_timeout_s: float = 1.5,
         is_window_hung_fn: Optional[Callable[[int], bool]] = None,
         clock: Callable[[], float] = time.monotonic,
+        uia_first: bool = False,
+        min_uia_targets: int = 3,
+        vision_max_dimension: int = 1024,
+        vision_jpeg_quality: int = 65,
     ):
         self._capture_fn = capture_fn
         self._uia_discover_fn = uia_discover_fn
@@ -560,6 +676,10 @@ class HybridGroundingEngine:
         self._uia_timeout_s = max(0.1, float(uia_timeout_s))
         self._is_window_hung = is_window_hung_fn or is_window_hung
         self._clock = clock
+        self._uia_first = bool(uia_first)
+        self._min_uia_targets = max(1, int(min_uia_targets))
+        self._vision_max_dimension = max(320, int(vision_max_dimension))
+        self._vision_jpeg_quality = max(40, min(90, int(vision_jpeg_quality)))
         self._lock = threading.RLock()
         self._latest: Optional[GroundedObservation] = None
 
@@ -568,11 +688,43 @@ class HybridGroundingEngine:
         with self._lock:
             return self._latest
 
-    def _capture_screen(self, prefer_active_monitor: bool = True) -> Dict[str, Any]:
+    def _capture_screen(
+        self,
+        prefer_active_monitor: bool = True,
+        max_dimension: Optional[int] = None,
+        quality: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        eff_dim = self._vision_max_dimension if max_dimension is None else max(320, int(max_dimension))
+        eff_qual = self._vision_jpeg_quality if quality is None else max(40, min(90, int(quality)))
         if self._capture_fn is not None:
-            return self._capture_fn(max_dimension=1280, quality=75, prefer_active_monitor=prefer_active_monitor)
-        from screen_agent import capture_screen_with_metadata
-        return capture_screen_with_metadata(max_dimension=1280, quality=75, prefer_active_monitor=prefer_active_monitor)
+            meta = dict(
+                self._capture_fn(
+                    max_dimension=eff_dim,
+                    quality=eff_qual,
+                    prefer_active_monitor=prefer_active_monitor,
+                )
+                or {}
+            )
+        else:
+            from screen_agent import capture_screen_with_metadata
+            meta = dict(
+                capture_screen_with_metadata(
+                    max_dimension=eff_dim,
+                    quality=eff_qual,
+                    prefer_active_monitor=prefer_active_monitor,
+                )
+                or {}
+            )
+        raw_bytes = meta.get("bytes") or b""
+        if raw_bytes:
+            resized_bytes, meta = downscale_vision_snapshot(
+                raw_bytes,
+                meta,
+                max_dimension=eff_dim,
+                quality=eff_qual,
+            )
+            meta["bytes"] = resized_bytes
+        return meta
 
     def observe(
         self,
@@ -581,23 +733,37 @@ class HybridGroundingEngine:
         max_targets: int = 40,
         annotate: bool = True,
         abort_event: Optional[threading.Event] = None,
+        prefer_uia_only: Optional[bool] = None,
     ) -> GroundedObservation:
-        """Capture the screen, discover interactive UIA + vision targets, and build a Set-of-Mark observation."""
+        """Capture UIA (+ optional 1024px Set-of-Mark screenshot) and build a grounded observation.
+
+        When UIA-first mode is active (`prefer_uia_only=True` or `self._uia_first=True`), UIA discovery
+        runs first without capturing a screenshot. If at least `min_uia_targets` interactive elements
+        are found (and no vision_targets_fn is required), the screenshot is skipped for ~2-3x faster
+        text-only AI planning; otherwise it falls back automatically to a 1024px visual snapshot.
+        """
         obs_id = f"obs_{uuid.uuid4().hex[:10]}"
         ts_iso = utc_now_iso()
         ts_mono = self._clock()
 
         # M8: Resolve target_hwnd before capture so multi-monitor capture can align with it
         target_hwnd = int(hwnd) if hwnd is not None else int(self._active_hwnd_fn() or 0)
-        try:
-            meta = self._capture_screen(prefer_active_monitor=prefer_active_monitor)
-        except Exception:
-            meta = {}
-        meta = dict(meta or {})
-        meta.setdefault("target_hwnd", target_hwnd)
-        raw_bytes = meta.get("bytes") or b""
-        fingerprint = _compute_fingerprint(raw_bytes)
-        window_title = str(meta.get("active_window") or "")
+        try_uia_only = (self._uia_first if prefer_uia_only is None else bool(prefer_uia_only)) and (
+            self._vision_targets_fn is None
+        )
+
+        meta: Dict[str, Any] = {}
+        raw_bytes = b""
+        if try_uia_only:
+            meta = _lightweight_window_meta(target_hwnd)
+        else:
+            try:
+                meta = self._capture_screen(prefer_active_monitor=prefer_active_monitor)
+            except Exception:
+                meta = {}
+            meta = dict(meta or {})
+            meta.setdefault("target_hwnd", target_hwnd)
+            raw_bytes = meta.get("bytes") or b""
 
         # 1. Discover UIA elements under a strict timeout & abort guard so a hung window cannot block SkyCore
         uia_raw: List[Dict[str, Any]] = []
@@ -621,6 +787,57 @@ class HybridGroundingEngine:
                 )
             if ok_uia and val_uia:
                 uia_raw = list(val_uia)
+
+        # Upgrade #3: Automatic vision fallback if UIA-first found too few interactive elements
+        uia_only_used = False
+        if try_uia_only:
+            if len(uia_raw) >= self._min_uia_targets:
+                uia_only_used = True
+                meta["uia_only"] = True
+            else:
+                prev_bounds = (
+                    int(meta.get("origin_x", 0)),
+                    int(meta.get("origin_y", 0)),
+                    int(meta.get("screen_width", 0)),
+                    int(meta.get("screen_height", 0)),
+                )
+                try:
+                    cap_meta = self._capture_screen(prefer_active_monitor=prefer_active_monitor)
+                except Exception:
+                    cap_meta = {}
+                meta = dict(cap_meta or meta)
+                meta.setdefault("target_hwnd", target_hwnd)
+                meta["uia_only"] = False
+                meta["vision_fallback_reason"] = "sparse_uia"
+                raw_bytes = meta.get("bytes") or b""
+                # H1: If UIA returned 0 elements and screenshot revealed different monitor bounds, re-run UIA discovery
+                new_bounds = (
+                    int(meta.get("origin_x", 0)),
+                    int(meta.get("origin_y", 0)),
+                    int(meta.get("screen_width", 0)),
+                    int(meta.get("screen_height", 0)),
+                )
+                if not uia_raw and new_bounds != prev_bounds and not (abort_event is not None and abort_event.is_set()) and not self._is_window_hung(target_hwnd):
+                    if self._uia_discover_fn is not None:
+                        ok_u2, val_u2, _ = run_uia_bounded(
+                            lambda: list(self._uia_discover_fn(target_hwnd, meta, max_targets) or []),
+                            timeout_s=self._uia_timeout_s,
+                            abort_event=abort_event,
+                        )
+                    else:
+                        ok_u2, val_u2, _ = run_uia_bounded(
+                            lambda: _default_discover_uia_targets(
+                                target_hwnd, meta, max_targets=max_targets, abort_event=abort_event
+                            ),
+                            timeout_s=self._uia_timeout_s,
+                            abort_event=abort_event,
+                        )
+                    if ok_u2 and val_u2:
+                        uia_raw = list(val_u2)
+        else:
+            meta["uia_only"] = False
+
+        window_title = str(meta.get("active_window") or "")
 
         # 2. Optional visual targets (compatible with future Phase 3 multimodal providers)
         vis_raw: List[Dict[str, Any]] = []
@@ -719,7 +936,16 @@ class HybridGroundingEngine:
                 )
             )
 
-        annotated = annotate_set_of_mark(raw_bytes, targets, meta) if annotate else raw_bytes
+        annotated = (
+            b""
+            if uia_only_used
+            else (annotate_set_of_mark(raw_bytes, targets, meta) if annotate else raw_bytes)
+        )
+        fingerprint = (
+            _compute_uia_fingerprint(window_title, targets)
+            if uia_only_used
+            else _compute_fingerprint(raw_bytes)
+        )
         obs = GroundedObservation(
             observation_id=obs_id,
             timestamp=ts_iso,
@@ -769,6 +995,7 @@ __all__ = [
     "BoundingRect",
     "GroundedTarget",
     "GroundedObservation",
+    "downscale_vision_snapshot",
     "annotate_set_of_mark",
     "is_window_hung",
     "run_uia_bounded",

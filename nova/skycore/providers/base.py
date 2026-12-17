@@ -300,47 +300,16 @@ def _get_allowed_schema_actions() -> FrozenSet[str]:
         return frozenset()
 
 
-def validate_structured_plan(
-    payload: Any,
-    allowed_actions: Optional[FrozenSet[str]] = None,
-) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """Validate an untrusted model JSON planning response and convert its proposed action into a SkyAction.
+MAX_BATCH_ACTIONS = 3
 
-    Expected schema:
-      {
-        "done": bool,
-        "thought": str (optional),
-        "action": null | {
-          "action": str,
-          "arguments": dict (optional),
-          "description": str (optional),
-          "target_id": str (optional),
-          "marker_id": int (optional),
-          "observation_id": str (optional),
-          "interaction": str (optional),
-          "allow_foreground_fallback": bool (optional)
-        }
-      }
 
-    Models can NEVER grant permissions, bypass safety, or emit unknown/ambiguous actions.
-    """
-    if not isinstance(payload, dict):
-        return None, "Plan payload must be a JSON object."
-
-    if "done" not in payload or not isinstance(payload["done"], bool):
-        return None, "Plan payload must include boolean field 'done'."
-
-    done = bool(payload["done"])
-    thought = redact_provider_text(str(payload.get("thought") or ""))[:400]
-    raw_action = payload.get("action")
-
-    if done:
-        if raw_action is not None:
-            return None, "Ambiguous plan: 'done' is true but 'action' is non-null."
-        return {"done": True, "thought": thought, "sky_action": None}, None
-
+def _validate_single_plan_action(
+    raw_action: Any,
+    schema_actions: FrozenSet[str],
+) -> Tuple[Optional[SkyAction], Optional[str]]:
+    """Validate a single untrusted model action dict into a SkyAction."""
     if not isinstance(raw_action, dict):
-        return None, "Plan payload with done=false must provide an 'action' object."
+        return None, "Proposed action must be a JSON object."
 
     act_name = str(raw_action.get("action") or "").strip()
     if not act_name:
@@ -350,7 +319,6 @@ def validate_structured_plan(
     if act_lower in FORBIDDEN_MODEL_ACTIONS or "permission" in act_lower:
         return None, f"Unsafe model proposal rejected: '{act_name}' cannot be invoked by a model."
 
-    # Never allow models to set high_risk_override=False to bypass safety (or inject control flags)
     args = raw_action.get("arguments")
     if args is None:
         args = {}
@@ -370,7 +338,6 @@ def validate_structured_plan(
     interaction = str(raw_action.get("interaction") or "").strip().lower()
     is_grounded = target_id is not None or marker_id is not None
 
-    schema_actions = allowed_actions if allowed_actions is not None else _get_allowed_schema_actions()
     if is_grounded:
         eff_interaction = interaction or act_lower
         if eff_interaction not in GROUNDED_INTERACTIONS:
@@ -392,7 +359,7 @@ def validate_structured_plan(
         return None, "Field 'observation_id' must be a string."
 
     desc = redact_provider_text(str(raw_action.get("description") or act_name))[:240]
-    sky_action = SkyAction(
+    return SkyAction(
         action=act_name,
         arguments=dict(args),
         description=desc,
@@ -401,8 +368,70 @@ def validate_structured_plan(
         observation_id=obs_id,
         interaction=interaction,
         allow_foreground_fallback=allow_fb,
-    )
-    return {"done": False, "thought": thought, "sky_action": sky_action}, None
+    ), None
+
+
+def validate_structured_plan(
+    payload: Any,
+    allowed_actions: Optional[FrozenSet[str]] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Validate an untrusted model JSON planning response into 1..3 validated SkyActions.
+
+    Supports both single-action (`"action": {...}`) and Upgrade #4 batched (`"actions": [{...}, ...]`)
+    proposals (max 3 actions; steps 2..N must be direct non-grounded actions so stale UI targets are
+    never executed after step 1 changes the screen).
+    Models can NEVER grant permissions, bypass safety, or emit unknown/ambiguous actions.
+    """
+    if not isinstance(payload, dict):
+        return None, "Plan payload must be a JSON object."
+
+    if "done" not in payload or not isinstance(payload["done"], bool):
+        return None, "Plan payload must include boolean field 'done'."
+
+    done = bool(payload["done"])
+    thought = redact_provider_text(str(payload.get("thought") or ""))[:400]
+    raw_action = payload.get("action")
+    raw_actions = payload.get("actions")
+
+    if done:
+        if raw_action is not None or (isinstance(raw_actions, list) and len(raw_actions) > 0):
+            return None, "Ambiguous plan: 'done' is true but 'action'/'actions' is non-null."
+        return {"done": True, "thought": thought, "sky_action": None, "sky_actions": []}, None
+
+    schema_actions = allowed_actions if allowed_actions is not None else _get_allowed_schema_actions()
+
+    # Upgrade #4: Optional multi-step batch ("actions": [act1, act2, ...])
+    if raw_actions is not None:
+        if not isinstance(raw_actions, list) or not (1 <= len(raw_actions) <= MAX_BATCH_ACTIONS):
+            return None, f"Plan 'actions' must be a list of 1 to {MAX_BATCH_ACTIONS} action objects."
+        validated_batch: List[SkyAction] = []
+        for idx, item in enumerate(raw_actions):
+            act_obj, err = _validate_single_plan_action(item, schema_actions)
+            if act_obj is None:
+                return None, f"Batch step {idx + 1} invalid: {err}"
+            # Never allow grounded screen-target refs in steps 2..N (screen state changes after step 1)
+            if idx > 0 and (act_obj.target_id is not None or act_obj.marker_id is not None):
+                break
+            validated_batch.append(act_obj)
+        return {
+            "done": False,
+            "thought": thought,
+            "sky_action": validated_batch[0],
+            "sky_actions": validated_batch,
+        }, None
+
+    if not isinstance(raw_action, dict):
+        return None, "Plan payload with done=false must provide an 'action' object or 'actions' list."
+
+    sky_action, err = _validate_single_plan_action(raw_action, schema_actions)
+    if sky_action is None:
+        return None, err
+    return {
+        "done": False,
+        "thought": thought,
+        "sky_action": sky_action,
+        "sky_actions": [sky_action],
+    }, None
 
 
 def acquire_local_lock_cancellable(

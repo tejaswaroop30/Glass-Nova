@@ -41,6 +41,12 @@ def _apply_win32_exclude_from_capture(widget: QWidget) -> None:
     try:
         hwnd = int(widget.winId())
         if hwnd:
+            fn = getattr(ctypes.windll.user32, "SetWindowDisplayAffinity", None)
+            if fn is not None and not hasattr(fn, "_mock_name"):
+                try:
+                    fn.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+                except Exception:
+                    pass
             ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, 0x00000011)
     except Exception:
         pass

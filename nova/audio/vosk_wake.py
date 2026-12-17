@@ -5,6 +5,7 @@ and permission voice approval.
 """
 import json
 import threading
+import time
 from typing import Optional
 
 from .sensitivity import MicStreamState
@@ -22,6 +23,8 @@ PERM_VOICE_GRAMMAR = json.dumps([
 
 
 _vosk_model = None
+_vosk_last_fail_ts = 0.0
+_VOSK_RETRY_COOLDOWN_S = 30.0
 _vosk_lock = threading.Lock()
 
 
@@ -29,22 +32,30 @@ def get_vosk_model():
     """Load and return the cached Vosk model, or None if unavailable.
 
     The model is cached globally to save ~120 MB RAM and avoid re-downloading.
-    Returns the model object or None if loading failed.
+    Failed loads retry cleanly after a 30s cooldown instead of permanently caching failure.
     """
-    global _vosk_model
+    global _vosk_model, _vosk_last_fail_ts
     if _vosk_model is not None:
-        return _vosk_model if _vosk_model is not False else None
+        return _vosk_model
+    now = time.monotonic()
+    if _vosk_last_fail_ts and (now - _vosk_last_fail_ts) < _VOSK_RETRY_COOLDOWN_S:
+        return None
     with _vosk_lock:
-        if _vosk_model is None:
-            try:
-                import vosk
-                vosk.SetLogLevel(-1)
-                _vosk_model = vosk.Model(model_name="vosk-model-small-en-us-0.15")
-            except Exception as e:
-                MicStreamState["barge_in_triggered"] = False
-                # Emit log if callback available
-                _vosk_model = False
-    return _vosk_model if _vosk_model is not False else None
+        if _vosk_model is not None:
+            return _vosk_model
+        now = time.monotonic()
+        if _vosk_last_fail_ts and (now - _vosk_last_fail_ts) < _VOSK_RETRY_COOLDOWN_S:
+            return None
+        try:
+            import vosk
+            vosk.SetLogLevel(-1)
+            _vosk_model = vosk.Model(model_name="vosk-model-small-en-us-0.15")
+            _vosk_last_fail_ts = 0.0
+        except Exception:
+            MicStreamState["barge_in_triggered"] = False
+            _vosk_last_fail_ts = time.monotonic()
+            return None
+    return _vosk_model
 
 
 def create_vosk_recognizer(sample_rate: int = 16000, grammar: str = None):

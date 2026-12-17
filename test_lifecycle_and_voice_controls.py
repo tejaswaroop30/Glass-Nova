@@ -95,11 +95,10 @@ class TestApplicationLifecycle(unittest.TestCase):
         mgr.voice_output = True
         mgr.mic_on = True
 
-        # Simulate a pending permission waiter and active offline agent + active SAPI voice
+        # Simulate a pending permission waiter and active offline agent + active SAPI TTS epoch
         perm_evt = threading.Event()
         pa._pending_perms["test_req_shutdown"] = {"event": perm_evt, "decision": None}
-        fake_voice = mock.Mock()
-        mgr._sapi_voice = fake_voice
+        initial_tts_epoch = int(getattr(mgr, "_tts_epoch", 0))
 
         class _ImmediateAwaitable:
             def __init__(self, val):
@@ -125,7 +124,8 @@ class TestApplicationLifecycle(unittest.TestCase):
         m_close_audio.assert_called_once()
         m_stop_gesture.assert_called_once()
         m_stop_ducker.assert_called_once()
-        fake_voice.Speak.assert_called_once()
+        # stop_offline_tts() cancels active SAPI speech safely via _tts_epoch (no cross-thread STA COM calls)
+        self.assertGreater(int(getattr(mgr, "_tts_epoch", 0)), initial_tts_epoch)
         self.assertTrue(perm_evt.is_set())
         self.assertEqual(pa._pending_perms["test_req_shutdown"]["decision"], "deny")
         pa._pending_perms.pop("test_req_shutdown", None)

@@ -304,40 +304,65 @@ def _find_user_file(query: str = "", default_exts: tuple = ()):
 
     best_match = None
     best_score = 0
+    _skip_subdirs = {"node_modules", "__pycache__", "venv", ".venv", ".git", "appdata", "windows"}
+    scanned_items = 0
+    max_scan_items = 400
+
+    def _score_candidate(item: Path, dir_bonus: int):
+        nonlocal best_match, best_score
+        item_ext = item.suffix.lower()
+        item_stem_norm = re.sub(r"[^a-z0-9]", "", item.stem.lower())
+        item_full_norm = re.sub(r"[^a-z0-9]", "", item.name.lower())
+        if not item_stem_norm:
+            return
+        score = 0
+        if item.name.lower() == raw.lower():
+            score = 200
+        elif item_stem_norm == norm_query or item_full_norm == norm_query:
+            score = 150
+        elif len(norm_query) >= 3 and (norm_query in item_stem_norm or item_stem_norm in norm_query):
+            ratio = min(len(norm_query), len(item_stem_norm)) / max(len(norm_query), len(item_stem_norm))
+            score = int(80 + 40 * ratio)
+        elif meaningful and all(t in item_stem_norm for t in meaningful):
+            score = 95
+        if score > 0:
+            if ext_hints:
+                if item_ext in ext_hints:
+                    score += 30
+                else:
+                    score -= 25
+            score += dir_bonus
+            if score > best_score:
+                best_score = score
+                best_match = item
 
     for idx_dir, folder in enumerate(search_dirs):
+        if scanned_items >= max_scan_items:
+            break
         try:
             dir_bonus = max(0, 15 - idx_dir * 2)
+            subdirs = []
             for item in folder.iterdir():
-                if not item.is_file():
+                scanned_items += 1
+                if scanned_items > max_scan_items:
+                    break
+                if item.is_file():
+                    _score_candidate(item, dir_bonus)
+                elif item.is_dir() and not item.name.startswith(".") and item.name.lower() not in _skip_subdirs:
+                    subdirs.append(item)
+            # Bounded 1-level subfolder scan so files in organized folders (e.g. Documents\College\notes.pdf) are found
+            for sub in subdirs[:25]:
+                if scanned_items >= max_scan_items:
+                    break
+                try:
+                    for sub_item in sub.iterdir():
+                        scanned_items += 1
+                        if scanned_items > max_scan_items:
+                            break
+                        if sub_item.is_file():
+                            _score_candidate(sub_item, max(0, dir_bonus - 3))
+                except Exception:
                     continue
-                item_ext = item.suffix.lower()
-                item_stem_norm = re.sub(r"[^a-z0-9]", "", item.stem.lower())
-                item_full_norm = re.sub(r"[^a-z0-9]", "", item.name.lower())
-                if not item_stem_norm:
-                    continue
-
-                score = 0
-                if item.name.lower() == raw.lower():
-                    score = 200
-                elif item_stem_norm == norm_query or item_full_norm == norm_query:
-                    score = 150
-                elif len(norm_query) >= 3 and (norm_query in item_stem_norm or item_stem_norm in norm_query):
-                    ratio = min(len(norm_query), len(item_stem_norm)) / max(len(norm_query), len(item_stem_norm))
-                    score = int(80 + 40 * ratio)
-                elif meaningful and all(t in item_stem_norm for t in meaningful):
-                    score = 95
-
-                if score > 0:
-                    if ext_hints:
-                        if item_ext in ext_hints:
-                            score += 30
-                        else:
-                            score -= 25
-                    score += dir_bonus
-                    if score > best_score:
-                        best_score = score
-                        best_match = item
         except Exception:
             continue
 
@@ -427,12 +452,42 @@ def open_file(path: str = "", app: str = ""):
         return _err(f"Could not open {target_file.name}: {e}")
 
 
+def _resolve_known_app_exe(exe_name: str) -> str:
+    """Resolve standard Windows install paths for Chrome/Edge when not on PATH (avoids 5s PowerShell fallback)."""
+    import shutil
+    found = shutil.which(exe_name)
+    if found:
+        return found
+    low = exe_name.lower()
+    pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+    pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    candidates = []
+    if low == "chrome.exe":
+        candidates = [
+            Path(pf) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            Path(pf86) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            Path(local_app) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        ]
+    elif low == "msedge.exe":
+        candidates = [
+            Path(pf86) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            Path(pf) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+        ]
+    for c in candidates:
+        if c and c.is_file():
+            return str(c)
+    return exe_name
+
+
 def open_app(app: str, new_window: bool = False):
     _ensure_explorer_shell_running()
     a = app.lower().strip()
 
-    # If called with a file name or document (e.g. "MACHINELEARNING.pdf" or "machine learning pdf"), open the file!
-    if any(a.endswith(ext) for ext in (".pdf", ".docx", ".doc", ".txt", ".pptx", ".xlsx", ".mp4", ".mp3", ".png", ".jpg")) or a.endswith(" pdf"):
+    # If called with a safe file name or document (e.g. "data.csv", "notes.md", "machine learning pdf"), open the file!
+    if any(a.endswith(ext) for ext in _SAFE_OPEN_EXTS) or any(
+        a.endswith(suf) for suf in (" pdf", " docx", " doc", " txt", " csv", " xlsx", " pptx")
+    ):
         return open_file(path=app)
 
     before_wins = _snapshot_visible_windows()
@@ -547,12 +602,31 @@ def open_app(app: str, new_window: bool = False):
 
     try:
         proc = None
+        # H4: For unaliased installed Start Menu apps, launch the verified .lnk directly via os.startfile (0ms, no shlex.split)
+        verified_lnk = None
+        if not is_aliased and not is_mock:
+            try:
+                from nova.skycore.reflex import resolve_installed_start_menu_shortcut
+                verified_lnk = resolve_installed_start_menu_shortcut(app)
+            except Exception:
+                verified_lnk = None
+        if verified_lnk:
+            os.startfile(verified_lnk)
+            win_ok, _p_ok, m_title = _wait_for_app_or_file_window(
+                before_wins, title_keywords=win_hints, class_keywords=cls_hints, timeout=1.6
+            )
+            if win_ok:
+                return _ok(f"Opened and verified {app}.", verified=True, window_title=m_title)
+            return _unverified(f"Launched {app}, but could not yet confirm its window appeared on screen.")
         if target and target.endswith(":"):
             os.startfile(target)
         elif target == "code":
             import shutil
             code_exe = shutil.which("code") or "code"
             proc = subprocess.Popen([code_exe], shell=False)
+        elif target in ("chrome.exe", "msedge.exe"):
+            resolved_exe = target if is_mock else _resolve_known_app_exe(target)
+            proc = subprocess.Popen([resolved_exe], shell=False)
         elif isinstance(target, str) and " " in target and not Path(target).exists():
             import shlex
             args = [tok.strip('"').strip("'") for tok in shlex.split(target, posix=False)]

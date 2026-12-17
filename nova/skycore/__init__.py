@@ -17,6 +17,7 @@ from .grounding import (
     HybridGroundingEngine,
     UIA_PATTERN_IDS,
     annotate_set_of_mark,
+    downscale_vision_snapshot,
     is_window_hung,
     run_uia_bounded,
 )
@@ -135,6 +136,7 @@ __all__ = [
     "GroundedTarget",
     "GroundedObservation",
     "annotate_set_of_mark",
+    "downscale_vision_snapshot",
     "is_window_hung",
     "run_uia_bounded",
     "HybridGroundingEngine",
