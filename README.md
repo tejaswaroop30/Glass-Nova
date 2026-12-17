@@ -9,8 +9,8 @@
 
 > **Website:** https://tejaswaroop30.github.io/Glass-Nova/
 > **Repository:** https://github.com/tejaswaroop30/Glass-Nova
-> **Latest Release (`v2.0.0-beta`):** https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v2.0.0-beta
-> **Direct Windows Download:** [GlassNova-Windows-Source-Launcher.zip](https://github.com/tejaswaroop30/Glass-Nova/releases/download/v2.0.0-beta/GlassNova-Windows-Source-Launcher.zip)
+> **Latest Release (`v2.1.0-beta`):** https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v2.1.0-beta
+> **Direct Windows Download:** [GlassNova-Windows-Source-Launcher.zip](https://github.com/tejaswaroop30/Glass-Nova/releases/download/v2.1.0-beta/GlassNova-Windows-Source-Launcher.zip)
 
 ---
 
@@ -112,7 +112,7 @@ Glass Nova runs as a two-process desktop architecture: a frameless PySide6 glass
 ## Installation & Quick Start
 
 ### Option 1: Beginner Download — ZIP + Guided Installer (No Git Required, Recommended)
-1. Download **[GlassNova-Windows-Source-Launcher.zip](https://github.com/tejaswaroop30/Glass-Nova/releases/download/v2.0.0-beta/GlassNova-Windows-Source-Launcher.zip)** from the [v2.0.0-beta Release](https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v2.0.0-beta) (or click **Code → Download ZIP** on GitHub for the latest `main`).
+1. Download **[GlassNova-Windows-Source-Launcher.zip](https://github.com/tejaswaroop30/Glass-Nova/releases/download/v2.1.0-beta/GlassNova-Windows-Source-Launcher.zip)** from the [v2.1.0-beta Release](https://github.com/tejaswaroop30/Glass-Nova/releases/tag/v2.1.0-beta) (or click **Code → Download ZIP** on GitHub for the latest `main`).
 2. *(Windows 11 Smart App Control tip)* Right-click the downloaded ZIP → **Properties** → check **Unblock** → **Apply → OK**, then right-click → **Extract All…** into a normal folder (e.g., `Desktop\GlassNova`).
 3. Open the extracted folder and double-click **`Install_Nova.bat`** for guided first-time setup (checks Python, creates `.venv`, installs `requirements.txt`, and offers to launch).
 4. After setup, double-click **`Start_Glass_Nova.bat`** anytime to launch Glass Nova cleanly with no console window left open (see `INSTALL.txt` for step-by-step help).
@@ -252,7 +252,7 @@ No. Glass Nova is built specifically for Windows 10/11 and relies on native Win3
 ## Current Limitations
 
 - **Windows-only**: Not cross-platform for macOS or Linux.
-- **Beta Release Format**: `v2.0.0-beta` is published as a beginner-friendly Windows Source + One-Click Launcher ZIP (requires Python 3.10–3.14 once; 3.11–3.12 recommended) with a built-in SHA-256 verified 1-Click In-App Source ZIP Updater to avoid Windows 11 Smart App Control blocks on unsigned `.exe` binaries.
+- **Beta Release Format**: `v2.1.0-beta` is published as a beginner-friendly Windows Source + One-Click Launcher ZIP (requires Python 3.10–3.14 once; 3.11–3.12 recommended) with a built-in SHA-256 verified 1-Click In-App Source ZIP Updater to avoid Windows 11 Smart App Control blocks on unsigned `.exe` binaries.
 - **Offline AI Hardware**: Instant 0 ms offline commands and SAPI speech run on any Windows PC, while optional local Ollama chat/vision requires sufficient RAM/VRAM (CPU-only fallback is available in Settings).
 - **Large modules**: `pc_assistant.py` and `desktop_agent.py` still contain core orchestration loops that can be further modularized over time.
 

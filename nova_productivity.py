@@ -285,7 +285,7 @@ def fetch_ics_events_today(ics_url: str, timeout: float = 5.0) -> tuple[list[dic
                 return super().redirect_request(req, fp, code, msg, headers, newurl)
 
         opener = build_opener(ProxyHandler({}), _SafeICSRedirectHandler)
-        req = Request(clean, headers={"User-Agent": "GlassNova/2.0.0-beta"})
+        req = Request(clean, headers={"User-Agent": "GlassNova/2.1.0-beta"})
         with opener.open(req, timeout=timeout) as resp:
             raw = resp.read(MAX_ICS_BYTES + 1)
         if len(raw) > MAX_ICS_BYTES:
