@@ -57,6 +57,7 @@ HIDDEN_IMPORTS = [
     "nova.skycore",
     "nova.skycore.types",
     "nova.skycore.safety",
+    "nova.skycore.reflex",
     "nova.skycore.engine",
     "nova.skycore.grounding",
     "nova.skycore.executor",

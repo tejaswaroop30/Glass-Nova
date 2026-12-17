@@ -634,10 +634,10 @@ def match_offline_command(user_text: str) -> dict[str, Any] | None:
             }
 
     # 11. Volume controls (uses 'value' matching ACTION_SCHEMAS['volume_control']!)
-    if any(p in clean for p in ("mute volume", "mute audio", "mute sound", "mute speaker")) or clean == "mute":
-        return {"action": "volume_control", "arguments": {"action": "mute"}, "description": "Mute system audio"}
     if any(p in clean for p in ("unmute volume", "unmute audio", "unmute sound", "unmute speaker")) or clean == "unmute":
         return {"action": "volume_control", "arguments": {"action": "unmute"}, "description": "Unmute system audio"}
+    if any(p in clean for p in ("mute volume", "mute audio", "mute sound", "mute speaker")) or clean == "mute":
+        return {"action": "volume_control", "arguments": {"action": "mute"}, "description": "Mute system audio"}
     if any(p in clean for p in ("check volume", "what is the volume", "current volume", "get volume")):
         return {"action": "volume_control", "arguments": {"action": "get"}, "description": "Check current system volume"}
     m_vol = re.search(r"volume\s+(?:to\s+|at\s+)?(\d{1,3})\s*%?", clean)

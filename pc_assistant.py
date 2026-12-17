@@ -1081,6 +1081,8 @@ from nova.skycore import (
     build_default_registry as _build_default_provider_registry,
     load_mcp_config as _load_skycore_mcp_config,
     load_provider_config as _load_skycore_provider_config,
+    match_skycore_reflex as _match_skycore_reflex,
+    prewarm_installed_apps_cache_async as _prewarm_skycore_reflex_apps,
     save_mcp_config as _save_skycore_mcp_config,
     save_provider_config as _save_skycore_provider_config,
 )
@@ -1168,6 +1170,7 @@ skycore_engine = _SkyCoreEngine(
     uia_executor=skycore_uia_executor,
     on_overlay_event=lambda ev: emit("skycore_overlay", **ev),
 )
+_prewarm_skycore_reflex_apps()
 
 
 def parse_skycore_trigger(text: str, skycore_active: bool = False) -> tuple[str, str]:
@@ -2494,9 +2497,21 @@ class LiveManager:
                 _skycore_mode_state["notify_voice_fn"] = (
                     (lambda txt: self._speak_offline_tts(txt)) if (from_voice and self.voice_output) else None
                 )
-                sc_planner = _SkyCoreModelPlanner(orchestrator=skycore_orchestrator)
-                skycore_engine.start_task_async(sc_goal, sc_planner, config=_SkyTaskConfig())
-                emit("log", text=f"[SkyCore Diag] routed=start_task source={source} ai_mode={cur_mode}")
+                # Strict two-stage 1-Step Reflex Bypass (0ms for unambiguous single actions;
+                # still routes strictly through SkyCoreEngine -> SkySafetyGate -> ApprovedActionBroker)
+                reflex_act = _match_skycore_reflex(sc_goal)
+                if reflex_act is not None:
+                    skycore_engine.start_task_async(
+                        sc_goal,
+                        [reflex_act],
+                        observer=lambda _step: {},
+                        config=_SkyTaskConfig(max_steps=1),
+                    )
+                    emit("log", text=f"[SkyCore Diag] routed=reflex action={reflex_act.action} source={source} ai_mode={cur_mode}")
+                else:
+                    sc_planner = _SkyCoreModelPlanner(orchestrator=skycore_orchestrator)
+                    skycore_engine.start_task_async(sc_goal, sc_planner, config=_SkyTaskConfig())
+                    emit("log", text=f"[SkyCore Diag] routed=start_task source={source} ai_mode={cur_mode}")
                 reply = f"SkyCore started: {sc_goal}"
                 emit("model", text=reply)
                 emit("turn_end", interrupted=False)

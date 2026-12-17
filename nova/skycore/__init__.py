@@ -64,6 +64,14 @@ from .safety import (
     SkySafetyGate,
     release_held_inputs,
 )
+from .reflex import (
+    REFLEX_ALLOWED_ACTIONS,
+    discover_installed_start_menu_apps,
+    get_installed_apps_cache,
+    match_skycore_reflex,
+    prewarm_installed_apps_cache_async,
+    refresh_installed_apps_cache,
+)
 from .types import (
     ACTIVE_STATES,
     InvalidStateTransitionError,
@@ -111,6 +119,12 @@ __all__ = [
     "EmergencyStopMonitor",
     "HumanTakeoverDetector",
     "SkySafetyGate",
+    "REFLEX_ALLOWED_ACTIONS",
+    "discover_installed_start_menu_apps",
+    "get_installed_apps_cache",
+    "match_skycore_reflex",
+    "prewarm_installed_apps_cache_async",
+    "refresh_installed_apps_cache",
     "SkyCoreEngine",
     "PlannerFn",
     "ObserverFn",
