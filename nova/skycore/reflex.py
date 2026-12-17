@@ -450,8 +450,13 @@ def _match_web_or_search_reflex(clean: str, raw_goal: str = "") -> Optional[Dict
         return None
 
     # 3. Instant Google / Web search ("search Google for Python", "open Google search for ...", "search ... on Google")
-    # H3: Never hijack known app aliases ("google chrome") or known web shortcuts ("google drive")
-    if not re.fullmatch(_APP_ALIAS_PATTERN, clean) and clean not in _KNOWN_WEB_SHORTCUTS:
+    # H3 + M5: Never hijack known apps/sites (including 'app'/'website' suffix) or installed Start Menu apps
+    clean_strip_suffix = re.sub(r"\s+(?:app|website|site|page)$", "", clean).strip()
+    if (
+        not re.fullmatch(_APP_ALIAS_PATTERN, clean_strip_suffix)
+        and clean_strip_suffix not in _KNOWN_WEB_SHORTCUTS
+        and clean_strip_suffix not in get_installed_apps_cache()
+    ):
         m_g = _WEB_GOOGLE_SEARCH_RE.fullmatch(clean) or _WEB_GOOGLE_SEARCH_ON_RE.fullmatch(clean)
         if m_g:
             query = m_g.group(1).strip(" .,!?;:\"'")
@@ -504,9 +509,7 @@ def _match_dynamic_installed_app_reflex(clean: str) -> Optional[Dict[str, Any]]:
     if not m:
         return None
     requested = " ".join(m.group(1).split()).strip().lower()
-    if not requested or requested in _BLOCKED_REFLEX_APPS:
-        return None
-    if requested.split()[0] in _BLOCKED_REFLEX_APPS:
+    if not requested or requested in _BLOCKED_REFLEX_APPS or any(tok in _BLOCKED_REFLEX_APPS for tok in requested.split()):
         return None
 
     installed = get_installed_apps_cache()
@@ -527,7 +530,7 @@ def _validate_reflex_arguments(action_name: str, args: Dict[str, Any]) -> Tuple[
 
     if action_name == "open_app":
         app = str(args.get("app") or "").strip().lower()
-        if not app or app in _BLOCKED_REFLEX_APPS or app.split()[0] in _BLOCKED_REFLEX_APPS:
+        if not app or app in _BLOCKED_REFLEX_APPS or any(tok in _BLOCKED_REFLEX_APPS for tok in app.split()):
             return False, f"App '{app}' is blocked in Reflex."
         if _SHELL_UNSAFE_CHARS_RE.search(app) or "--" in app or " -" in app:
             return False, f"App '{app}' contains unsafe characters."
@@ -576,7 +579,14 @@ def _validate_reflex_arguments(action_name: str, args: Dict[str, Any]) -> Tuple[
         if not (1 <= len(fpath) <= 120) or _SHELL_UNSAFE_CHARS_RE.search(fpath):
             return False, f"Invalid reflex file path: {fpath!r}."
         low_p = fpath.lower()
-        if any(low_p.endswith(ext) for ext in (".exe", ".bat", ".cmd", ".ps1", ".msi", ".vbs", ".js", ".lnk", ".reg", ".scr")):
+        if any(
+            low_p.endswith(ext)
+            for ext in (
+                ".exe", ".msi", ".msp", ".bat", ".cmd", ".com", ".ps1", ".psm1", ".vbs", ".vbe",
+                ".js", ".jse", ".wsf", ".wsh", ".scr", ".pif", ".reg", ".hta", ".cpl", ".dll",
+                ".sys", ".lnk", ".inf", ".jar", ".appx", ".msix",
+            )
+        ):
             return False, f"Blocked executable extension in open_file reflex: {fpath!r}."
         return True, "ok"
 
@@ -705,11 +715,39 @@ def match_skycore_reflex(user_goal: str) -> Optional[SkyAction]:
     )
 
 
+# Step 2: Strict allowlist of 100% reversible, standalone voice controls safe to fire on live Vosk partials
+_INSTANT_STREAMING_PHRASES: FrozenSet[str] = frozenset({
+    "scroll up", "scroll down", "page up", "page down",
+    "mute volume", "mute audio", "mute sound",
+    "unmute volume", "unmute audio", "unmute sound",
+    "volume up", "volume down", "louder", "quieter",
+    "brightness up", "brightness down", "brighter", "dimmer",
+    "show desktop", "new tab", "next tab", "previous tab",
+    "minimize window", "maximize window", "undo", "redo",
+})
+_NEGATION_PREFIX_RE = re.compile(r"\b(?:don'?t|do\s+not|not|never|no|wait|cancel)\b", re.IGNORECASE)
+
+
+def match_streaming_instant_control(partial_text: str) -> Optional[SkyAction]:
+    """Act-while-talking matcher for live Vosk partials (ONLY 100% reversible standalone controls).
+
+    Never fires on 'open ...', multi-step phrases, or negated phrases ('don't mute').
+    """
+    raw = str(partial_text or "").strip().lower()
+    if not raw or _NEGATION_PREFIX_RE.search(raw):
+        return None
+    clean = _normalize_reflex_input(raw)
+    if clean not in _INSTANT_STREAMING_PHRASES:
+        return None
+    return match_skycore_reflex(clean)
+
+
 __all__ = [
     "REFLEX_ALLOWED_ACTIONS",
     "discover_installed_start_menu_apps",
     "get_installed_apps_cache",
     "match_skycore_reflex",
+    "match_streaming_instant_control",
     "prewarm_installed_apps_cache_async",
     "refresh_installed_apps_cache",
     "resolve_installed_start_menu_shortcut",

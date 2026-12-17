@@ -654,16 +654,23 @@ def match_offline_command(user_text: str) -> dict[str, Any] | None:
             }
 
     # 11. Volume controls (uses 'value' matching ACTION_SCHEMAS['volume_control']!)
-    if re.search(r"\bunmute(?:\s+(?:the\s+)?(?:volume|audio|sound|speaker))?\b", clean):
+    # M7: Avoid matching 'mute' inside questions or non-system targets ('why is my mic on mute', 'mute this tab')
+    _is_question_or_non_sys = clean.startswith(("why ", "how ", "is ", "are ", "what ")) or any(
+        w in clean for w in ("mic", "microphone", "tab", "voice")
+    )
+    if not _is_question_or_non_sys and re.search(r"\bunmute(?:\s+(?:the\s+)?(?:volume|audio|sound|speaker))?\b", clean):
         return {"action": "volume_control", "arguments": {"action": "unmute"}, "description": "Unmute system audio"}
-    if re.search(r"\bmute(?:\s+(?:the\s+)?(?:volume|audio|sound|speaker))?\b", clean):
+    if not _is_question_or_non_sys and re.search(r"\bmute(?:\s+(?:the\s+)?(?:volume|audio|sound|speaker))?\b", clean):
         return {"action": "volume_control", "arguments": {"action": "mute"}, "description": "Mute system audio"}
     if any(p in clean for p in ("check volume", "what is the volume", "current volume", "get volume")):
         return {"action": "volume_control", "arguments": {"action": "get"}, "description": "Check current system volume"}
-    m_vol_delta = re.search(r"(?:increase|raise|turn\s+up|decrease|lower|turn\s+down)\s+(?:the\s+)?(?:volume|audio|sound)\s+by\s+(\d{1,3})\s*%?", clean)
+    m_vol_delta = (
+        re.search(r"(?:increase|raise|turn\s+up|decrease|lower|turn\s+down)\s+(?:the\s+)?(?:volume|audio|sound)\s+by\s+(\d{1,3})\s*%?", clean)
+        or re.search(r"(?:volume|audio|sound)\s+(up|down)\s+by\s+(\d{1,3})\s*%?", clean)
+    )
     if m_vol_delta:
-        amt = max(1, min(100, int(m_vol_delta.group(1))))
-        is_up = any(w in clean for w in ("increase", "raise", "turn up"))
+        amt = max(1, min(100, int(m_vol_delta.group(m_vol_delta.lastindex))))
+        is_up = any(w in clean for w in ("increase", "raise", "turn up", " up "))
         return {
             "action": "volume_control",
             "arguments": {"action": "up" if is_up else "down", "amount": amt},
@@ -681,10 +688,13 @@ def match_offline_command(user_text: str) -> dict[str, Any] | None:
     # 12. Brightness controls (uses 'value' matching ACTION_SCHEMAS['brightness_control']!)
     if any(p in clean for p in ("check brightness", "what is the brightness", "current brightness", "get brightness")):
         return {"action": "brightness_control", "arguments": {"action": "get"}, "description": "Check current screen brightness"}
-    m_bri_delta = re.search(r"(?:increase|raise|turn\s+up|decrease|lower|turn\s+down)\s+(?:the\s+)?(?:screen\s+)?brightness\s+by\s+(\d{1,3})\s*%?", clean)
+    m_bri_delta = (
+        re.search(r"(?:increase|raise|turn\s+up|decrease|lower|turn\s+down)\s+(?:the\s+)?(?:screen\s+)?brightness\s+by\s+(\d{1,3})\s*%?", clean)
+        or re.search(r"(?:screen\s+)?brightness\s+(up|down)\s+by\s+(\d{1,3})\s*%?", clean)
+    )
     if m_bri_delta:
-        amt = max(1, min(100, int(m_bri_delta.group(1))))
-        is_up = any(w in clean for w in ("increase", "raise", "turn up"))
+        amt = max(1, min(100, int(m_bri_delta.group(m_bri_delta.lastindex))))
+        is_up = any(w in clean for w in ("increase", "raise", "turn up", " up "))
         return {
             "action": "brightness_control",
             "arguments": {"action": "up" if is_up else "down", "amount": amt},

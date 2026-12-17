@@ -509,6 +509,9 @@ class SkySafetyGate:
             return f"Explicitly flagged high-risk action '{action_name}'."
         if action_name in _HIGH_RISK_ACTIONS:
             return f"Critical action '{action_name}' modifies files or application state."
+        # L4: Strictly read-only query/status tools should not false-positive on words like 'delete'/'remove' in queries
+        if action_name in ("search_web", "play_youtube", "open_url", "list_folder", "system_status", "calculator_operation"):
+            return None
         text_fields = [sky_action.description]
         for v in (sky_action.arguments or {}).values():
             if isinstance(v, str):
@@ -598,8 +601,30 @@ class SkySafetyGate:
         broker_res = self.broker.execute(payload)
         if not isinstance(broker_res, dict):
             return {"ok": False, "verified": False, "message": "Invalid broker response."}
+        broker_res = dict(broker_res)
+        # Step 3 + L4: Surface real tool output (e.g. "The answer is 144.", CPU/RAM/battery) in top-level 'message'
+        inner = broker_res.get("result")
+        if isinstance(inner, dict) and ("cpu_percent" in inner or "memory_percent" in inner):
+            parts = []
+            if inner.get("cpu_percent") is not None:
+                parts.append(f"CPU {inner['cpu_percent']}%")
+            if inner.get("memory_percent") is not None:
+                parts.append(f"RAM {inner['memory_percent']}%")
+            if inner.get("battery_percent") is not None:
+                parts.append(f"Battery {inner['battery_percent']}%")
+            if parts:
+                broker_res["message"] = "System status: " + ", ".join(parts) + "."
+        if not str(broker_res.get("message") or "").strip():
+            extracted = ""
+            if isinstance(inner, dict):
+                extracted = str(inner.get("message") or inner.get("output") or inner.get("text") or "").strip()
+            elif isinstance(inner, str):
+                extracted = inner.strip()
+            if not extracted:
+                extracted = str(broker_res.get("output") or "").strip()
+            if extracted:
+                broker_res["message"] = extracted
         if high_risk_confirmed is not None:
-            broker_res = dict(broker_res)
             broker_res["high_risk_confirmed"] = high_risk_confirmed
         return broker_res
 

@@ -2679,6 +2679,8 @@ class Nova(QMainWindow):
                 pass
         if getattr(self, '_skycore_pill', None) is not None:
             try:
+                if getattr(self._skycore_pill, '_hide_timer', None) is not None:
+                    self._skycore_pill._hide_timer.stop()
                 self._skycore_pill.hide()
                 self._skycore_pill.close()
             except Exception:
@@ -2686,6 +2688,8 @@ class Nova(QMainWindow):
 
     def _on_skycore_overlay_event(self, ev: dict):
         """Handle @@NOVA@@ skycore_overlay IPC updates for Set-of-Mark highlights."""
+        if getattr(self, '_quitting', False):
+            return
         self._ensure_skycore_visuals()
         if getattr(self, '_skycore_overlay', None) is not None:
             try:
@@ -2695,6 +2699,8 @@ class Nova(QMainWindow):
 
     def _on_skycore_state_event(self, ev: dict):
         """Handle @@NOVA@@ skycore_state IPC updates from pc_assistant.py."""
+        if getattr(self, '_quitting', False):
+            return
         self._skycore_state = dict(ev)
         st = str(ev.get('state') or 'IDLE').upper()
         msg = str(ev.get('last_message') or '').strip()
@@ -2861,7 +2867,7 @@ class Nova(QMainWindow):
             except Exception:
                 pass
         self._voice_btn_text(); self._refresh_status(); self.set_orb_state('idle'); self.append_log('Assistant stopped.')
-        if self.wake_enabled and not getattr(self, 'text_mode_active', False) and getattr(self, 'wake_listener', None) is not None:
+        if not getattr(self, '_quitting', False) and not getattr(self, '_stopping', False) and self.wake_enabled and not getattr(self, 'text_mode_active', False) and getattr(self, 'wake_listener', None) is not None:
             try:
                 self.wake_listener.resume()
             except Exception:

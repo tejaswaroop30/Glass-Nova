@@ -182,8 +182,9 @@ class WakeWordListener:
         self._notify_status("stopped")
 
     def _run_loop(self):
-        if not self._init_model():
-            return
+        # H8: Retry model init cleanly after 30s cooldown instead of letting the wake-word thread die permanently
+        while not self._stop_event.is_set() and not self._init_model():
+            self._stop_event.wait(30.0)
         if self._stop_event.is_set():
             self._notify_status("stopped")
             return
@@ -241,9 +242,16 @@ class WakeWordListener:
                                 wake_hit = True
                                 break
                             elif pending_wake_since > 0.0:
-                                # Wake phrase was detected in partial just before finalization
+                                # H7: Wake phrase was detected in partial; if finalized text stripped the wake prefix,
+                                # extract trailing command from last_partial_text (or use text directly if non-empty)
                                 self._last_trigger_time = now
-                                self._extract_trailing_command(text or last_partial_text)
+                                if text and self._has_wake_tokens(text):
+                                    self._extract_trailing_command(text)
+                                elif last_partial_text and self._has_wake_tokens(last_partial_text):
+                                    self._extract_trailing_command(last_partial_text)
+                                elif text and text not in ("hey", "ok", "okay", "hi", "nova", "hey nova"):
+                                    with self._state_lock:
+                                        self.last_command = text
                                 self._reset_recognizer()
                                 wake_hit = True
                                 break

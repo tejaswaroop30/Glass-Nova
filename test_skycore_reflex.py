@@ -16,6 +16,7 @@ from nova.skycore import (
     SkyTaskConfig,
     discover_installed_start_menu_apps,
     match_skycore_reflex,
+    match_streaming_instant_control,
     refresh_installed_apps_cache,
 )
 from nova.skycore.reflex import _validate_reflex_arguments
@@ -424,6 +425,21 @@ class TestSkyCoreReflexEngineAndSafetyIntegration(unittest.TestCase):
             pc_assistant.skycore_engine = orig_engine
             pc_assistant.skycore_orchestrator = orig_orch
             pc_assistant._skycore_mode_state["skycore_active"] = orig_active
+
+
+        # 3. Act-while-talking streaming instant controls: allow reversible controls, block open/negation
+        self.assertIsNotNone(match_streaming_instant_control("scroll down"))
+        self.assertIsNotNone(match_streaming_instant_control("mute volume"))
+        self.assertIsNone(match_streaming_instant_control("don't mute volume"))
+        self.assertIsNone(match_streaming_instant_control("open notepad"))
+        self.assertIsNone(match_streaming_instant_control("delete file test.txt"))
+
+        # 4. SkySafetyGate echoes nested broker result message cleanly (Step 3)
+        nested_broker = MagicMock()
+        nested_broker.execute.return_value = {"ok": True, "verified": True, "result": {"ok": True, "message": "The answer is 144."}}
+        nested_gate = SkySafetyGate(broker=nested_broker, permission_manager=MagicMock())
+        out_res = nested_gate.validate_and_execute(match_skycore_reflex("calculate 12 * 12"))
+        self.assertEqual(out_res.get("message"), "The answer is 144.")
 
 
 if __name__ == "__main__":

@@ -194,19 +194,13 @@ PERM_VOICE_GRAMMAR = json.dumps([
 
 
 def _get_vosk_model():
-    global _vosk_model
-    if _vosk_model is not None:
-        return _vosk_model if _vosk_model is not False else None
-    with _vosk_lock:
-        if _vosk_model is None:
-            try:
-                import vosk
-                vosk.SetLogLevel(-1)
-                _vosk_model = vosk.Model(model_name="vosk-model-small-en-us-0.15")
-            except Exception as e:
-                emit("log", text=f"[Voice Permission] Vosk model unavailable: {e}")
-                _vosk_model = False
-    return _vosk_model if _vosk_model is not False else None
+    # H8: Delegate to shared retryable nova.audio.vosk_wake.get_vosk_model() (no duplicate 120MB load or permanent latch)
+    try:
+        from nova.audio.vosk_wake import get_vosk_model as _shared_get_vosk
+        return _shared_get_vosk()
+    except Exception as e:
+        emit("log", text=f"[Voice Permission] Vosk model unavailable: {e}")
+        return None
 
 
 def _parse_voice_perm_decision(text: str):
@@ -1082,6 +1076,7 @@ from nova.skycore import (
     load_mcp_config as _load_skycore_mcp_config,
     load_provider_config as _load_skycore_provider_config,
     match_skycore_reflex as _match_skycore_reflex,
+    match_streaming_instant_control as _match_streaming_instant_control,
     prewarm_installed_apps_cache_async as _prewarm_skycore_reflex_apps,
     save_mcp_config as _save_skycore_mcp_config,
     save_provider_config as _save_skycore_provider_config,
@@ -1873,7 +1868,9 @@ class LiveManager:
 
     def _finish_turn(self):
         self._wake_greet_until = 0.0
-        self._suppress_model_turn_until = 0.0
+        # H4: Do not prematurely clear an active voice-control / Ultra Mode suppression window
+        if time.monotonic() >= float(getattr(self, "_suppress_model_turn_until", 0.0) or 0.0):
+            self._suppress_model_turn_until = 0.0
         if self.turn_active:
             if not self.turn_has_out_text and self.fallback_text.strip():
                 emit("model", text=self.fallback_text)
@@ -2302,21 +2299,16 @@ class LiveManager:
     def _get_offline_vosk_recognizer(self):
         if self._offline_vosk_rec is not None:
             return self._offline_vosk_rec
-        if self._offline_vosk_failed:
-            return None
         try:
             import vosk
             vosk.SetLogLevel(-1)
-            # Reuse cached Vosk model to save ~120 MB RAM; use unconstrained vocabulary so free-form
-            # spoken questions can reach Ollama AI while control/system commands are still matched first!
+            # Reuse cached Vosk model (with 30s retry cooldown in nova.audio.vosk_wake; never permanently latch failure)
             model = _get_vosk_model()
             if model is None:
-                self._offline_vosk_failed = True
                 return None
             self._offline_vosk_rec = vosk.KaldiRecognizer(model, 16000)
             return self._offline_vosk_rec
         except Exception as e:
-            self._offline_vosk_failed = True
             emit("log", text=f"[Offline Voice] Vosk recognizer unavailable: {e}")
             return None
 
@@ -2327,22 +2319,48 @@ class LiveManager:
         if is_speech:
             self._offline_last_speech_ts = now
 
+        def _instant_dedupe_key(text_val: str) -> str:
+            act = _match_streaming_instant_control(text_val)
+            if act is None:
+                return ""
+            return f"{act.action}:{json.dumps(act.arguments, sort_keys=True)}"
+
         spoken = ""
         if rec.AcceptWaveform(raw_pcm):
             res = json.loads(rec.Result() or "{}")
-            spoken = (res.get("text") or "").replace("[unk]", " ").strip()
+            cand = (res.get("text") or "").replace("[unk]", " ").strip()
             self._offline_partial = ""
+            # H3: Dedupe finalized waveform against recently fired act-while-talking partial
+            dkey = _instant_dedupe_key(cand) if _skycore_mode_state.get("skycore_active") else ""
+            if dkey and dkey == getattr(self, "_last_instant_partial_cmd", "") and (now - float(getattr(self, "_last_instant_partial_ts", 0.0) or 0.0)) < 1.2:
+                return
+            spoken = cand
         else:
             part = json.loads(rec.PartialResult() or "{}")
             p_txt = (part.get("partial") or "").replace("[unk]", " ").strip()
             if p_txt:
-                if p_txt != self._offline_partial:
-                    self._offline_partial = p_txt
-                    self._offline_partial_ts = now
-                elif (not is_speech) and (now - self._offline_partial_ts >= 0.55):
-                    spoken = self._offline_partial
+                # Step 2 + H3: Fire 100% reversible standalone controls immediately on live partial
+                # with normalized action dedupe key and early return when suppressed by cooldown.
+                dkey = _instant_dedupe_key(p_txt) if _skycore_mode_state.get("skycore_active") else ""
+                if dkey:
+                    last_cmd = str(getattr(self, "_last_instant_partial_cmd", "") or "")
+                    last_ts = float(getattr(self, "_last_instant_partial_ts", 0.0) or 0.0)
+                    if dkey == last_cmd and (now - last_ts) < 1.2:
+                        self._offline_partial = ""
+                        return
+                    self._last_instant_partial_cmd = dkey
+                    self._last_instant_partial_ts = now
+                    spoken = p_txt
                     self._offline_partial = ""
                     rec.Reset()
+                if not spoken:
+                    if p_txt != self._offline_partial:
+                        self._offline_partial = p_txt
+                        self._offline_partial_ts = now
+                    elif (not is_speech) and (now - self._offline_partial_ts >= 0.55):
+                        spoken = self._offline_partial
+                        self._offline_partial = ""
+                        rec.Reset()
 
         spoken = " ".join(spoken.split())
         if not spoken or spoken in ("hey", "nova", "hey nova"):
@@ -2498,6 +2516,7 @@ class LiveManager:
                 goal="",
                 state="IDLE",
                 active=False,
+                skycore_active=False,
                 current_step=0,
                 max_steps=0,
                 last_message="Returned to normal Nova mode.",
@@ -2512,7 +2531,15 @@ class LiveManager:
             return True
 
         if sc_kind == "run" and sc_goal:
+            was_active = bool(_skycore_mode_state.get("skycore_active"))
             _skycore_mode_state["skycore_active"] = True
+            # H4: End Gemini Live audio input cleanly when transitioning into Ultra Mode via inline 'run'
+            if not was_active and getattr(self, "session", None) is not None and getattr(self, "ready", None) is not None and self.ready.is_set():
+                try:
+                    async with self.send_lock:
+                        await self.session.send_realtime_input(audio_stream_end=True)
+                except Exception:
+                    pass
             if skycore_engine.is_active:
                 skycore_engine.steer(sc_goal)
                 emit("log", text=f"[SkyCore Diag] routed=steer source={source}")
@@ -2528,23 +2555,33 @@ class LiveManager:
                 )
                 # Strict two-stage 1-Step Reflex Bypass (0ms for unambiguous single actions;
                 # still routes strictly through SkyCoreEngine -> SkySafetyGate -> ApprovedActionBroker)
-                reflex_act = _match_skycore_reflex(sc_goal)
-                if reflex_act is not None:
-                    skycore_engine.start_task_async(
-                        sc_goal,
-                        [reflex_act],
-                        observer=lambda _step: {},
-                        config=_SkyTaskConfig(
-                            max_steps=1,
-                            enable_emergency_stop=False,
-                            enable_takeover_detection=False,
-                        ),
-                    )
-                    emit("log", text=f"[SkyCore Diag] routed=reflex action={reflex_act.action} source={source} ai_mode={cur_mode}")
-                else:
-                    sc_planner = _SkyCoreModelPlanner(orchestrator=skycore_orchestrator)
-                    skycore_engine.start_task_async(sc_goal, sc_planner, config=_SkyTaskConfig())
-                    emit("log", text=f"[SkyCore Diag] routed=start_task source={source} ai_mode={cur_mode}")
+                try:
+                    reflex_act = _match_skycore_reflex(sc_goal)
+                    if reflex_act is not None:
+                        skycore_engine.start_task_async(
+                            sc_goal,
+                            [reflex_act],
+                            observer=lambda _step: {},
+                            config=_SkyTaskConfig(
+                                max_steps=1,
+                                enable_emergency_stop=False,
+                                enable_takeover_detection=False,
+                            ),
+                        )
+                        emit("log", text=f"[SkyCore Diag] routed=reflex action={reflex_act.action} source={source} ai_mode={cur_mode}")
+                    else:
+                        sc_planner = _SkyCoreModelPlanner(orchestrator=skycore_orchestrator)
+                        skycore_engine.start_task_async(sc_goal, sc_planner, config=_SkyTaskConfig())
+                        emit("log", text=f"[SkyCore Diag] routed=start_task source={source} ai_mode={cur_mode}")
+                except Exception as exc:
+                    # C2: Reset notify flags on startup failure so text_worker never crashes or leaks state
+                    _skycore_mode_state["notify_chat"] = False
+                    _skycore_mode_state.pop("notify_voice_fn", None)
+                    err_reply = f"SkyCore could not start '{sc_goal}': {exc}"
+                    emit("error", text=err_reply)
+                    emit("turn_end", interrupted=True)
+                    self.set_state(self._rest_state())
+                    return True
                 reply = f"SkyCore started: {sc_goal}"
                 emit("model", text=reply)
                 emit("turn_end", interrupted=False)
@@ -2609,9 +2646,10 @@ class LiveManager:
                 self.set_state(self._rest_state())
                 continue
 
-            # Explicit SkyCore activation / task routing ("Switch to SkyCore", "Use SkyCore to ...")
-            if await self._handle_skycore_utterance_async(text, source="text", from_voice=False):
-                continue
+            # C1: Never route internal Gemini Live [System notification: ...] prompts into SkyCore Ultra Mode
+            if not str(text or "").lstrip().startswith("[System notification:"):
+                if await self._handle_skycore_utterance_async(text, source="text", from_voice=False):
+                    continue
 
             # If strict Offline Mode is active, execute offline immediately (never wait on or call Gemini Cloud)
             if self._preferred_ai_mode == "offline":
@@ -3304,6 +3342,13 @@ class LiveManager:
                     if trailing_cmd:
                         emit("user", text=trailing_cmd)
                         self.text_q.put_nowait(trailing_cmd)
+                    elif _skycore_mode_state.get("skycore_active"):
+                        # C1: In Ultra Mode, greet locally instead of queuing a Gemini Live system notification
+                        reply_sc = "Ultra Mode is listening. Tell me your desktop task."
+                        emit("model", text=reply_sc)
+                        emit("turn_end", interrupted=False)
+                        if self.voice_output:
+                            self._speak_offline_tts(reply_sc)
                     elif not self.ready.is_set() or self.session is None:
                         emit("model", text="Hey! I'm here (Offline Local Mode). What can I do for you?")
                         emit("turn_end", interrupted=False)
@@ -3323,6 +3368,7 @@ class LiveManager:
                     emit("log", text="[Chat] Cleared local conversation context.")
                 elif cmd == "skycore_start":
                     _skycore_mode_state["mode"] = getattr(self, "_preferred_ai_mode", "hybrid")
+                    _skycore_mode_state["skycore_active"] = True
                     sc_goal = str(msg.get("goal") or "").strip()
                     sc_raw_actions = msg.get("actions") or []
                     sc_actions = []

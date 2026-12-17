@@ -285,7 +285,15 @@ def extract_json_object(raw_text: str) -> Tuple[Optional[Dict[str, Any]], Option
     try:
         parsed = json.loads(candidate)
     except Exception as exc:
-        return None, f"Malformed JSON from model: {type(exc).__name__}: {exc}"
+        # L1: Handle valid JSON object followed by trailing commentary (raw_decode)
+        try:
+            brace_idx = candidate.find("{")
+            if brace_idx != -1:
+                parsed, _end = json.JSONDecoder().raw_decode(candidate, brace_idx)
+            else:
+                return None, f"Malformed JSON from model: {type(exc).__name__}: {exc}"
+        except Exception:
+            return None, f"Malformed JSON from model: {type(exc).__name__}: {exc}"
 
     if not isinstance(parsed, dict):
         return None, "Structured model output must be a JSON object."
@@ -399,6 +407,10 @@ def validate_structured_plan(
         return {"done": True, "thought": thought, "sky_action": None, "sky_actions": []}, None
 
     schema_actions = allowed_actions if allowed_actions is not None else _get_allowed_schema_actions()
+
+    # H1: Treat optional empty "actions": [] as absent when a valid single "action" dict is present
+    if isinstance(raw_actions, list) and len(raw_actions) == 0 and raw_action is not None:
+        raw_actions = None
 
     # Upgrade #4: Optional multi-step batch ("actions": [act1, act2, ...])
     if raw_actions is not None:

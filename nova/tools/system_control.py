@@ -10,10 +10,17 @@ from tools_state import WORKSPACE, _check_perm, _err, _ok
 
 def volume_control(action: str, steps: int = 2, value: int = None, amount: int = None):
     """Control Windows master volume. Supports exact percentages and relative changes."""
+    com_inited = False
     try:
+        try:
+            import comtypes
+            comtypes.CoInitialize()
+            com_inited = True
+        except Exception:
+            pass
         a = str(action).lower().strip().replace("-", "_").replace(" ", "_")
         if a in ("mute", "unmute", "toggle_mute", "toggle"):
-            # H8: Set explicit mute/unmute state via pycaw when available (avoid stateless toggle inversion)
+            # H8 + H10: Set explicit mute/unmute state via COM-initialized pycaw when available
             if a in ("mute", "unmute"):
                 try:
                     from pycaw.pycaw import AudioUtilities
@@ -61,6 +68,13 @@ def volume_control(action: str, steps: int = 2, value: int = None, amount: int =
         return _ok(f"Volume set to {target} percent.", volume=actual)
     except Exception as e:
         return _err(f"Could not control volume: {e}")
+    finally:
+        if com_inited:
+            try:
+                import comtypes
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
 
 
 def _windows_brightness_get():

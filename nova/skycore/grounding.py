@@ -421,7 +421,11 @@ def _lightweight_window_meta(hwnd: int) -> Dict[str, Any]:
                 ensure_dpi_awareness()
             except Exception:
                 pass
-            user32 = ctypes.windll.user32
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+            user32.GetSystemMetrics.restype = ctypes.c_int
+            user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+            user32.GetWindowTextW.restype = ctypes.c_int
             sw = int(user32.GetSystemMetrics(0) or 1920)
             sh = int(user32.GetSystemMetrics(1) or 1080)
             if hwnd:
@@ -429,7 +433,7 @@ def _lightweight_window_meta(hwnd: int) -> Dict[str, Any]:
                 length = int(user32.GetWindowTextW(ctypes.c_void_p(int(hwnd)), buf, 256) or 0)
                 if length > 0:
                     title = buf.value.strip()
-                # H1: Resolve exact monitor bounds for secondary monitors via MonitorFromWindow + GetMonitorInfoW
+                # H1 + H12: Resolve exact 64-bit HMONITOR bounds for secondary monitors
                 try:
                     class _RECT(ctypes.Structure):
                         _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
@@ -437,6 +441,10 @@ def _lightweight_window_meta(hwnd: int) -> Dict[str, Any]:
                     class _MONITORINFO(ctypes.Structure):
                         _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", ctypes.c_ulong)]
 
+                    user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+                    user32.MonitorFromWindow.restype = ctypes.c_void_p
+                    user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                    user32.GetMonitorInfoW.restype = ctypes.c_int
                     hmon = user32.MonitorFromWindow(ctypes.c_void_p(int(hwnd)), 2)  # MONITOR_DEFAULTTONEAREST
                     if hmon:
                         mi = _MONITORINFO()
@@ -817,7 +825,7 @@ class HybridGroundingEngine:
                     int(meta.get("screen_width", 0)),
                     int(meta.get("screen_height", 0)),
                 )
-                if not uia_raw and new_bounds != prev_bounds and not (abort_event is not None and abort_event.is_set()) and not self._is_window_hung(target_hwnd):
+                if len(uia_raw) < self._min_uia_targets and new_bounds != prev_bounds and not (abort_event is not None and abort_event.is_set()) and not self._is_window_hung(target_hwnd):
                     if self._uia_discover_fn is not None:
                         ok_u2, val_u2, _ = run_uia_bounded(
                             lambda: list(self._uia_discover_fn(target_hwnd, meta, max_targets) or []),
@@ -915,7 +923,17 @@ class HybridGroundingEngine:
         for v_idx, v_item in enumerate(vis_raw):
             if v_idx in matched_vis_indices or len(targets) >= max_targets:
                 continue
-            v_rect = v_item["rect"] if isinstance(v_item.get("rect"), BoundingRect) else BoundingRect(*v_item["rect"])
+            # M1: Guard malformed vision target rect safely
+            v_raw_rect = v_item.get("rect")
+            try:
+                if isinstance(v_raw_rect, BoundingRect):
+                    v_rect = v_raw_rect
+                elif isinstance(v_raw_rect, (list, tuple)) and len(v_raw_rect) == 4:
+                    v_rect = BoundingRect(*(int(v) for v in v_raw_rect))
+                else:
+                    continue
+            except Exception:
+                continue
             if not v_rect.is_valid():
                 continue
             marker_num = len(targets) + 1

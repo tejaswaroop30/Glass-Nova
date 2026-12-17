@@ -8,7 +8,7 @@ import os, json, re, threading, time
 from pathlib import Path
 from typing import Callable, Optional, Dict, Any, List
 
-ALWAYS_PROMPT_CATEGORIES = frozenset({"file_delete", "form_purchase", "continuous_screen"})
+ALWAYS_PROMPT_CATEGORIES = frozenset({"file_delete", "form_purchase", "continuous_screen", "app_install"})
 
 _SECRET_REDACTION_PATTERNS = (
     (re.compile(r"(?i)(api[_-]?key|token|secret|password|passwd|authorization)\s*[:=]\s*['\"]?[^\s'\",;}{]+"), r"\1=[REDACTED]"),
@@ -110,7 +110,9 @@ class PermissionManager:
             return bool(self.session_grants.get(category, False))
 
     def grant_session(self, category: str):
-        """Grant permission for the remainder of this session."""
+        """Grant permission for the remainder of this session (never grants ALWAYS_PROMPT high-risk categories)."""
+        if category in ALWAYS_PROMPT_CATEGORIES:
+            return
         with self._lock:
             self.session_grants[category] = True
             self._record_audit(category, "Granted for current session", "allow_session")
@@ -242,8 +244,8 @@ class PermissionManager:
         If already granted for this session (and not continuous or destructive), allows immediately.
         Otherwise triggers the registered UI prompt callback.
         """
-        # Always require explicit confirmation for file deletion and form purchases
-        always_prompt = category in ("file_delete", "form_purchase", "continuous_screen")
+        # Always require explicit confirmation for high-risk always-prompt categories
+        always_prompt = category in ALWAYS_PROMPT_CATEGORIES
 
         with self._lock:
             if not always_prompt and self.session_grants.get(category):

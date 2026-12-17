@@ -52,7 +52,6 @@ def get_vosk_model():
             _vosk_model = vosk.Model(model_name="vosk-model-small-en-us-0.15")
             _vosk_last_fail_ts = 0.0
         except Exception:
-            MicStreamState["barge_in_triggered"] = False
             _vosk_last_fail_ts = time.monotonic()
             return None
     return _vosk_model

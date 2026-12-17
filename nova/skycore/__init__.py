@@ -70,6 +70,7 @@ from .reflex import (
     discover_installed_start_menu_apps,
     get_installed_apps_cache,
     match_skycore_reflex,
+    match_streaming_instant_control,
     prewarm_installed_apps_cache_async,
     refresh_installed_apps_cache,
 )
@@ -124,6 +125,7 @@ __all__ = [
     "discover_installed_start_menu_apps",
     "get_installed_apps_cache",
     "match_skycore_reflex",
+    "match_streaming_instant_control",
     "prewarm_installed_apps_cache_async",
     "refresh_installed_apps_cache",
     "SkyCoreEngine",

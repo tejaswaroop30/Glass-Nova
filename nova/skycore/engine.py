@@ -399,6 +399,7 @@ class SkyCoreEngine:
         observer: Optional[ObserverFn] = None,
         verifier: Optional[VerifierFn] = None,
         config: Optional[SkyTaskConfig] = None,
+        _start_guard_evt: Optional[threading.Event] = None,
     ) -> SkyRunSnapshot:
         """Synchronously execute a bounded SkyCore task through the full state machine."""
         cfg = (config or self._default_config).normalized()
@@ -406,6 +407,9 @@ class SkyCoreEngine:
 
         start_snap: Optional[SkyRunSnapshot] = None
         with self._lock:
+            # H12: Check async abort-guard INSIDE self._lock before clearing TERMINAL_STATES
+            if _start_guard_evt is not None and _start_guard_evt.is_set():
+                return self.snapshot()
             if self._state in TERMINAL_STATES:
                 self._abort_evt.clear()
                 self._resume_evt.set()
@@ -448,10 +452,16 @@ class SkyCoreEngine:
             planner = _static_planner
 
         start_mono = self._clock()
+        # H11: Bound static action sequences to len(queued) so failed static steps always hit the H5 abort check
+        effective_max_steps = (
+            min(cfg.max_steps, len(queued))
+            if (not callable(actions_or_planner) and len(queued) > 0)
+            else cfg.max_steps
+        )
         try:
             # M9: Start monitors inside try/finally so partial monitor startup never leaks threads
             self._start_monitors(cfg)
-            for step_idx in range(1, cfg.max_steps + 1):
+            for step_idx in range(1, effective_max_steps + 1):
                 if not self._wait_if_paused():
                     return self.snapshot()
 
@@ -708,7 +718,14 @@ class SkyCoreEngine:
             def _guarded_run() -> None:
                 if start_guard_evt.is_set():
                     return
-                self.run_task(goal, actions_or_planner, observer=observer, verifier=verifier, config=config)
+                self.run_task(
+                    goal,
+                    actions_or_planner,
+                    observer=observer,
+                    verifier=verifier,
+                    config=config,
+                    _start_guard_evt=start_guard_evt,
+                )
 
             t = threading.Thread(
                 target=_guarded_run,

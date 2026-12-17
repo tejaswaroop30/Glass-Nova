@@ -336,35 +336,41 @@ def _find_user_file(query: str = "", default_exts: tuple = ()):
                 best_score = score
                 best_match = item
 
+    # H9: Two-pass scan so top-level Downloads/Desktop/WORKSPACE are never starved by Documents subfolders
+    collected_subdirs = []
     for idx_dir, folder in enumerate(search_dirs):
-        if scanned_items >= max_scan_items:
-            break
         try:
             dir_bonus = max(0, 15 - idx_dir * 2)
-            subdirs = []
+            per_dir_count = 0
             for item in folder.iterdir():
-                scanned_items += 1
-                if scanned_items > max_scan_items:
+                per_dir_count += 1
+                if per_dir_count > 150:
                     break
                 if item.is_file():
                     _score_candidate(item, dir_bonus)
                 elif item.is_dir() and not item.name.startswith(".") and item.name.lower() not in _skip_subdirs:
-                    subdirs.append(item)
-            # Bounded 1-level subfolder scan so files in organized folders (e.g. Documents\College\notes.pdf) are found
-            for sub in subdirs[:25]:
-                if scanned_items >= max_scan_items:
-                    break
-                try:
-                    for sub_item in sub.iterdir():
-                        scanned_items += 1
-                        if scanned_items > max_scan_items:
-                            break
-                        if sub_item.is_file():
-                            _score_candidate(sub_item, max(0, dir_bonus - 3))
-                except Exception:
-                    continue
+                    if len(collected_subdirs) < 60:
+                        collected_subdirs.append((item, max(0, dir_bonus - 3)))
         except Exception:
             continue
+
+    # Pass 2: Bounded 1-level subfolder scan if no exact/strong top-level match was found
+    if best_score < 150:
+        sub_scanned = 0
+        for sub, sub_bonus in collected_subdirs:
+            if sub_scanned >= max_scan_items:
+                break
+            try:
+                per_sub_count = 0
+                for sub_item in sub.iterdir():
+                    per_sub_count += 1
+                    sub_scanned += 1
+                    if per_sub_count > 60 or sub_scanned > max_scan_items:
+                        break
+                    if sub_item.is_file():
+                        _score_candidate(sub_item, sub_bonus)
+            except Exception:
+                continue
 
     if best_match is not None and best_score >= 65:
         _set_last_referenced_file(best_match)
@@ -467,8 +473,9 @@ def _resolve_known_app_exe(exe_name: str) -> str:
         candidates = [
             Path(pf) / "Google" / "Chrome" / "Application" / "chrome.exe",
             Path(pf86) / "Google" / "Chrome" / "Application" / "chrome.exe",
-            Path(local_app) / "Google" / "Chrome" / "Application" / "chrome.exe",
         ]
+        if local_app:
+            candidates.append(Path(local_app) / "Google" / "Chrome" / "Application" / "chrome.exe")
     elif low == "msedge.exe":
         candidates = [
             Path(pf86) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
