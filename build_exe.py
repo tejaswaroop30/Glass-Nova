@@ -72,6 +72,12 @@ HIDDEN_IMPORTS = [
     "nova.skycore.providers.openai_compat",
     "nova.skycore.providers.anthropic_provider",
     "nova.skycore.providers.registry",
+    "nova.audio.owner_voice_lock",
+    "nova.audio.gemini_stt",
+    "nova.audio.whisper_stt",
+    "faster_whisper",
+    "ctranslate2",
+    "onnxruntime",
     "nova_onboarding",
     "nova_spotlight",
     "nova_copilot",
@@ -97,14 +103,17 @@ EXCLUDE_MODULES = [
     "notebook",
 ]
 
-# Native binaries & data required at runtime by Vosk (libvosk.dll), sounddevice (PortAudio), and MediaPipe
+# Native binaries & data required at runtime by Vosk (libvosk.dll), sounddevice (PortAudio), ONNX Runtime, Faster-Whisper, and MediaPipe
 COLLECT_BINARIES = [
     "vosk",
     "sounddevice",
+    "onnxruntime",
+    "ctranslate2",
 ]
 
 COLLECT_DATA = [
     "mediapipe",
+    "faster_whisper",
 ]
 
 COLLECT_SUBMODULES = [

@@ -179,6 +179,16 @@ from nova_audio import (
     set_mic_sensitivity,
 )
 set_audio_emit_callback(emit)
+from nova.audio.owner_voice_lock import get_owner_voice_lock as _get_owner_voice_lock
+from nova.audio.gemini_stt import (
+    MIN_AUDIO_BYTES as _STT_MIN_AUDIO_BYTES,
+    is_likely_noise_transcript as _is_likely_noise_transcript,
+    normalize_voice_transcript as _normalize_voice_transcript,
+    transcribe_pcm16_with_gemini as _transcribe_pcm16_with_gemini,
+)
+from nova.audio.whisper_stt import (
+    transcribe_pcm16_with_whisper as _transcribe_pcm16_with_whisper,
+)
 
 _vosk_model = None
 _vosk_lock = threading.Lock()
@@ -324,6 +334,28 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
                 except Exception:
                     break
         try:
+            perm_pcm_ring = collections.deque(maxlen=40)
+
+            def _perm_voice_speaker_allowed() -> bool:
+                try:
+                    ovl = _get_owner_voice_lock()
+                    ovl.reload_from_disk(only_if_changed=True)
+                    if not ovl.enabled:
+                        return True
+                    vres = ovl.verify_pcm16(b"".join(perm_pcm_ring))
+                    if not vres.accepted:
+                        emit(
+                            "log",
+                            text=(
+                                f"[Owner Voice Lock] Blocked unverified speaker on permission prompt "
+                                f"({vres.reason}, sim={vres.similarity:.2f}/{vres.threshold:.2f})."
+                            ),
+                        )
+                        return False
+                    return True
+                except Exception:
+                    return False
+
             while not ev.is_set() and time.monotonic() < deadline:
                 if recognizer is None or not _mic_stream_state.get("active") or _mic_stream_state.get("text_mode_locked"):
                     ev.wait(timeout=0.2)
@@ -333,7 +365,7 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
                 except queue.Empty:
                     if last_partial and _is_safe_partial(last_partial) and (time.monotonic() - partial_since) >= 0.60:
                         dec = _parse_voice_perm_decision(last_partial)
-                        if dec:
+                        if dec and _perm_voice_speaker_allowed():
                             _resolve_pending_perm_by_voice(dec, heard=last_partial, target_req_id=req_id)
                             if ev.is_set():
                                 break
@@ -343,11 +375,13 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
                 if _mic_stream_state.get("speaking"):
                     continue
 
+                perm_pcm_ring.append(data)
+
                 if recognizer.AcceptWaveform(data):
                     res = json.loads(recognizer.Result() or "{}")
                     heard_txt = res.get("text", "").strip()
                     dec = _parse_voice_perm_decision(heard_txt)
-                    if dec:
+                    if dec and _perm_voice_speaker_allowed():
                         _resolve_pending_perm_by_voice(dec, heard=heard_txt, target_req_id=req_id)
                         if ev.is_set():
                             break
@@ -360,7 +394,7 @@ def _wait_for_perm_with_voice(req_id: str, category: str, ev: threading.Event, t
                         partial_since = time.monotonic()
                     elif p_text and _is_safe_partial(p_text) and (time.monotonic() - partial_since) >= 0.60:
                         dec = _parse_voice_perm_decision(p_text)
-                        if dec:
+                        if dec and _perm_voice_speaker_allowed():
                             _resolve_pending_perm_by_voice(dec, heard=p_text, target_req_id=req_id)
                             if ev.is_set():
                                 break
@@ -2318,6 +2352,12 @@ class LiveManager:
             return
         if is_speech:
             self._offline_last_speech_ts = now
+            utt_buf = getattr(self, "_offline_utterance_pcm", None)
+            if utt_buf is None:
+                utt_buf = bytearray()
+                self._offline_utterance_pcm = utt_buf
+            if len(utt_buf) < 192000:  # cap at 6s @ 16kHz int16
+                utt_buf.extend(raw_pcm)
 
         def _instant_dedupe_key(text_val: str) -> str:
             act = _match_streaming_instant_control(text_val)
@@ -2362,8 +2402,94 @@ class LiveManager:
                         self._offline_partial = ""
                         rec.Reset()
 
-        spoken = " ".join(spoken.split())
-        if not spoken or spoken in ("hey", "nova", "hey nova"):
+        spoken = _normalize_voice_transcript(spoken)
+        if not spoken:
+            if (not is_speech) and (not self._offline_partial) and (now - float(getattr(self, "_offline_last_speech_ts", 0.0) or 0.0)) > 1.8:
+                if getattr(self, "_offline_utterance_pcm", None):
+                    self._offline_utterance_pcm.clear()
+            return
+        if spoken.lower() in ("hey", "nova", "hey nova"):
+            if getattr(self, "_offline_utterance_pcm", None) is not None:
+                self._offline_utterance_pcm.clear()
+            return
+
+        # Owner Voice Lock gate: verify speaker locally BEFORE dispatching any voice command,
+        # SkyCore activation, or cloud STT refinement (unverified audio is never sent to Gemini).
+        utt_pcm = bytes(getattr(self, "_offline_utterance_pcm", b"") or b"")
+        if getattr(self, "_offline_utterance_pcm", None) is not None:
+            self._offline_utterance_pcm.clear()
+        ovl = _get_owner_voice_lock()
+        ovl.reload_from_disk(only_if_changed=True)
+        if ovl.enabled:
+            vres = await asyncio.to_thread(ovl.verify_pcm16, utt_pcm)
+            if not vres.accepted:
+                emit(
+                    "log",
+                    text=(
+                        f"[Owner Voice Lock] Ignored unverified speaker "
+                        f"({vres.reason}, sim={vres.similarity:.2f}/{vres.threshold:.2f}, {vres.latency_ms:.0f}ms)."
+                    ),
+                )
+                return
+
+        # High-accuracy STT routing (runs ONLY after Owner Voice Lock passes):
+        # - Quick local deterministic commands matched by Vosk execute in 0 ms (no extra STT wait).
+        # - Online / Hybrid mode: Gemini Fast Audio STT primary -> Faster-Whisper local fallback -> Vosk fallback.
+        # - Offline mode (or no Gemini client): Faster-Whisper local offline STT (0 network) -> Vosk fallback.
+        _sc_active_now = bool(_skycore_mode_state.get("skycore_active"))
+        _sc_kind_fast = parse_skycore_trigger(spoken, skycore_active=_sc_active_now)[0]
+        _is_fast_deterministic = (
+            (match_voice_control_command(spoken) is not None)
+            or bool(parse_bulk_permission_voice_command(spoken))
+            or (_sc_kind_fast in ("activate", "deactivate"))
+            or (match_offline_command(spoken) is not None)
+            or (spoken.lower() in ("stop task", "cancel task", "cancel offline task", "stop offline task", "abort task"))
+        )
+        if not _is_fast_deterministic and len(utt_pcm) >= _STT_MIN_AUDIO_BYTES:
+            _stt_res = None
+            _use_gemini_stt = (
+                getattr(self, "_preferred_ai_mode", "hybrid") != "offline"
+                and getattr(self, "client", None) is not None
+            )
+            if _use_gemini_stt:
+                try:
+                    _stt_res = await asyncio.wait_for(
+                        asyncio.to_thread(_transcribe_pcm16_with_gemini, self.client, utt_pcm),
+                        timeout=3.5,
+                    )
+                except asyncio.TimeoutError:
+                    emit("log", text=f"[Voice STT] Gemini audio transcription timed out; falling back to local Faster-Whisper.")
+                except Exception as _stt_err:
+                    emit("log", text=f"[Voice STT] Gemini audio transcription error ({_stt_err}); falling back to local Faster-Whisper.")
+
+            # Offline mode primary OR Online/Hybrid fallback when Gemini was unavailable/failed
+            if _stt_res is None:
+                try:
+                    _stt_res = await asyncio.wait_for(
+                        asyncio.to_thread(_transcribe_pcm16_with_whisper, utt_pcm),
+                        timeout=4.5,
+                    )
+                except asyncio.TimeoutError:
+                    emit("log", text=f"[Voice STT] Faster-Whisper timed out; using local Vosk ('{spoken}').")
+                except Exception as _w_err:
+                    emit("log", text=f"[Voice STT] Faster-Whisper unavailable ({_w_err}); using local Vosk ('{spoken}').")
+
+            if _stt_res is not None:
+                if _stt_res.source == "noise_filtered":
+                    emit(
+                        "log",
+                        text=f"[Voice STT] Ignored background noise (Vosk='{spoken}', {_stt_res.source}/{_stt_res.model}, {_stt_res.latency_ms:.0f}ms).",
+                    )
+                    return
+                if _stt_res.text:
+                    if _stt_res.text.lower() != spoken.lower():
+                        emit(
+                            "log",
+                            text=f"[Voice STT] Refined '{spoken}' -> '{_stt_res.text}' ({_stt_res.source}/{_stt_res.model}, {_stt_res.latency_ms:.0f}ms).",
+                        )
+                    spoken = _stt_res.text
+
+        if _is_likely_noise_transcript(spoken) or spoken.lower() in ("hey", "nova", "hey nova"):
             return
 
         emit("user", text=spoken)
@@ -2978,11 +3104,82 @@ class LiveManager:
                 data = b"\x00" * len(data)
 
         sess = self.session
-        if sess is None or not self.ready.is_set() or _skycore_mode_state.get("skycore_active"):
+        if (
+            sess is None
+            or not self.ready.is_set()
+            or _skycore_mode_state.get("skycore_active")
+            or getattr(self, "_preferred_ai_mode", "hybrid") == "offline"
+        ):
             # Offline Voice Mode OR SkyCore Ultra Mode: transcribe full utterances locally via Vosk
             # (prevents Gemini Live double-talking and avoids incremental 1-word chunk triggers).
             await self._process_offline_voice_pcm(raw_input_pcm if is_speech_frame else data, is_speech_frame, now)
             return
+
+        # Owner Voice Lock gate for Gemini Live: when OFF -> 0ms overhead; when ON -> verify speaker locally
+        # on the first ~0.65s (or >=0.45s short utterance on speech end) before streaming audio to Gemini Live,
+        # with bounded periodic re-verification (never extends lease indefinitely).
+        ovl = _get_owner_voice_lock()
+        ovl.reload_from_disk(only_if_changed=True)
+        if ovl.enabled:
+            live_buf = getattr(self, "_owner_live_buf", None)
+            if live_buf is None:
+                live_buf = bytearray()
+                self._owner_live_buf = live_buf
+            verified_until = float(getattr(self, "_owner_live_verified_until", 0.0) or 0.0)
+            reject_until = float(getattr(self, "_owner_live_reject_until", 0.0) or 0.0)
+            if not is_speech_frame:
+                if len(live_buf) >= int(16000 * 0.45) * 2 and now >= reject_until and not getattr(self, "_owner_live_verifying", False):
+                    self._owner_live_verifying = True
+                    try:
+                        chunk_bytes = bytes(live_buf)
+                        vres = await asyncio.to_thread(ovl.verify_pcm16, chunk_bytes)
+                    finally:
+                        self._owner_live_verifying = False
+                    live_buf.clear()
+                    post_now = time.monotonic()
+                    if vres.accepted:
+                        self._owner_live_verified_until = post_now + 2.5
+                        data = chunk_bytes
+                    else:
+                        self._owner_live_reject_until = post_now + 0.85
+                        return
+                else:
+                    if live_buf:
+                        live_buf.clear()
+                    if now >= verified_until:
+                        return
+            else:
+                if now < reject_until:
+                    live_buf.clear()
+                    return
+                if now >= verified_until:
+                    if len(live_buf) < 48000:
+                        live_buf.extend(raw_input_pcm)
+                    if len(live_buf) < int(16000 * 0.65) * 2:
+                        return
+                    if getattr(self, "_owner_live_verifying", False):
+                        return
+                    self._owner_live_verifying = True
+                    try:
+                        chunk_bytes = bytes(live_buf)
+                        vres = await asyncio.to_thread(ovl.verify_pcm16, chunk_bytes)
+                    finally:
+                        self._owner_live_verifying = False
+                    live_buf.clear()
+                    post_now = time.monotonic()
+                    if not vres.accepted:
+                        self._owner_live_reject_until = post_now + 0.85
+                        emit(
+                            "log",
+                            text=(
+                                f"[Owner Voice Lock] Blocked unverified speaker on live mic "
+                                f"({vres.reason}, sim={vres.similarity:.2f}/{vres.threshold:.2f}, {vres.latency_ms:.0f}ms)."
+                            ),
+                        )
+                        return
+                    self._owner_live_verified_until = post_now + 2.5
+                    data = chunk_bytes
+
         try:
             async with self.send_lock:
                 await sess.send_realtime_input(audio=types.Blob(data=data, mime_type="audio/pcm;rate=16000"))
@@ -3458,6 +3655,29 @@ class LiveManager:
                         skycore_engine.abort(str(msg.get("reason") or "Aborted by user."))
                     else:
                         emit("skycore_state", run_id="", goal="", state="IDLE", active=False, skycore_active=False, current_step=0, max_steps=0, last_message="SkyCore stopped.")
+                elif cmd == "owner_voice_lock_status":
+                    ovl = _get_owner_voice_lock()
+                    ovl.reload_from_disk()
+                    self._owner_live_verified_until = 0.0
+                    self._owner_live_reject_until = 0.0
+                    if getattr(self, "_owner_live_buf", None) is not None:
+                        self._owner_live_buf.clear()
+                    emit("owner_voice_lock_status", **ovl.get_status())
+                elif cmd == "owner_voice_lock_config":
+                    ovl = _get_owner_voice_lock()
+                    ovl.reload_from_disk()
+                    if msg.get("delete_profile"):
+                        ovl.delete_profile()
+                    if "threshold_mode" in msg:
+                        ovl.set_threshold_mode(str(msg.get("threshold_mode") or "balanced"))
+                    if "enabled" in msg:
+                        ovl.set_enabled(bool(msg.get("enabled")))
+                    # Reset any active live-mic lease when toggled or updated
+                    self._owner_live_verified_until = 0.0
+                    self._owner_live_reject_until = 0.0
+                    if getattr(self, "_owner_live_buf", None) is not None:
+                        self._owner_live_buf.clear()
+                    emit("owner_voice_lock_status", **ovl.get_status())
                 elif cmd == "skycore_toggle_mode":
                     want_on = bool(msg.get("active", not _skycore_mode_state.get("skycore_active")))
                     if want_on:

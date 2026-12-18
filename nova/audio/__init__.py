@@ -24,6 +24,28 @@ from .barge_in import (
 from .vosk_wake import get_vosk_model, create_vosk_recognizer
 from .sapi_tts import speak_offline_tts, stop_offline_tts, create_sapi_voice
 from .media_ducking import MediaDucker, ducker
+from .owner_voice_lock import (
+    ENROLLMENT_PHRASES,
+    THRESHOLD_PRESETS,
+    OwnerVoiceLock,
+    VerificationResult,
+    EnrollmentResult,
+    get_owner_voice_lock,
+)
+from .gemini_stt import (
+    TranscriptionResult,
+    pcm16_to_wav_bytes,
+    normalize_voice_transcript,
+    is_likely_noise_transcript,
+    transcribe_pcm16_with_gemini,
+)
+from .whisper_stt import (
+    FasterWhisperEngine,
+    default_whisper_model_dir,
+    default_whisper_onnx_dir,
+    get_whisper_engine,
+    transcribe_pcm16_with_whisper,
+)
 
 __all__ = [
     "AudioPlayer",
@@ -43,4 +65,20 @@ __all__ = [
     "create_sapi_voice",
     "MediaDucker",
     "ducker",
+    "ENROLLMENT_PHRASES",
+    "THRESHOLD_PRESETS",
+    "OwnerVoiceLock",
+    "VerificationResult",
+    "EnrollmentResult",
+    "get_owner_voice_lock",
+    "TranscriptionResult",
+    "pcm16_to_wav_bytes",
+    "normalize_voice_transcript",
+    "is_likely_noise_transcript",
+    "transcribe_pcm16_with_gemini",
+    "FasterWhisperEngine",
+    "default_whisper_model_dir",
+    "default_whisper_onnx_dir",
+    "get_whisper_engine",
+    "transcribe_pcm16_with_whisper",
 ]

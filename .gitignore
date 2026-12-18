@@ -33,3 +33,7 @@ node_modules/
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+# Large downloaded local AI / voice models (>100 MB exceeds GitHub limit)
+assets/models/
+**/.cache/

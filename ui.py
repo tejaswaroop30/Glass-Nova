@@ -1153,6 +1153,43 @@ class Nova(QMainWindow):
         self.mic_sens_settings = self._create_mic_sensitivity_widget()
         pv.addWidget(self.mic_sens_settings)
 
+        # Settings -> Voice -> Owner Voice Lock section (local neural ECAPA-TDNN ONNX speaker verification)
+        ovl_box, ovl_v = self.panel(
+            '🔒  Owner Voice Lock',
+            'Respond only to your enrolled voice in crowded places. Runs 100% locally on CPU (never uploads voiceprints).',
+        )
+        ovl_top = QHBoxLayout(); ovl_top.setSpacing(10)
+        self.ovl_toggle = QCheckBox('Enable Owner Voice Lock')
+        self.ovl_toggle.toggled.connect(self._on_owner_voice_lock_toggled)
+        self.ovl_status_lbl = QLabel('Status: Not Enrolled')
+        self.ovl_status_lbl.setObjectName('muted')
+        ovl_top.addWidget(self.ovl_toggle)
+        ovl_top.addStretch(1)
+        ovl_top.addWidget(self.ovl_status_lbl)
+        ovl_v.addLayout(ovl_top)
+
+        ovl_thr_row = QHBoxLayout(); ovl_thr_row.setSpacing(10)
+        ovl_thr_lbl = QLabel('Recognition Threshold:'); ovl_thr_lbl.setObjectName('muted')
+        self.ovl_threshold_combo = QComboBox()
+        self.ovl_threshold_combo.addItem('Strict (crowded / highest security)', 'strict')
+        self.ovl_threshold_combo.addItem('Balanced (Recommended)', 'balanced')
+        self.ovl_threshold_combo.addItem('Relaxed (forgiving)', 'relaxed')
+        self.ovl_threshold_combo.currentIndexChanged.connect(self._on_owner_voice_threshold_changed)
+        ovl_thr_row.addWidget(ovl_thr_lbl)
+        ovl_thr_row.addWidget(self.ovl_threshold_combo, 1)
+        ovl_v.addLayout(ovl_thr_row)
+
+        ovl_btn_row = QHBoxLayout(); ovl_btn_row.setSpacing(8)
+        self.ovl_enroll_btn = self.button('🎙  Enroll My Voice', lambda: self._open_owner_voice_enrollment(reenroll=False), name='primary')
+        self.ovl_reenroll_btn = self.button('🔄  Re-enroll My Voice', lambda: self._open_owner_voice_enrollment(reenroll=True))
+        self.ovl_delete_btn = self.button('🗑  Delete Voice Profile', self._delete_owner_voice_profile)
+        ovl_btn_row.addWidget(self.ovl_enroll_btn)
+        ovl_btn_row.addWidget(self.ovl_reenroll_btn)
+        ovl_btn_row.addWidget(self.ovl_delete_btn)
+        ovl_v.addLayout(ovl_btn_row)
+        pv.addWidget(ovl_box)
+        self._sync_owner_voice_lock_ui()
+
         # Offline AI (Ollama) & Local Knowledge section
         off_box, off_v = self.panel(
             'Offline AI & Local Knowledge',
@@ -2477,7 +2514,7 @@ class Nova(QMainWindow):
                     if self.wake_listener:
                         self.wake_listener.pause()
                     self._update_wake_badge(paused=True)
-                elif self.wake_enabled and self.wake_listener:
+                elif self.wake_enabled and self.wake_listener and not getattr(self, '_enrolling_owner_voice', False):
                     self.wake_listener.resume()
                     self._update_wake_badge(paused=False)
         elif t == 'voice_state':
@@ -2639,6 +2676,8 @@ class Nova(QMainWindow):
             self._on_skycore_providers_event(ev)
         elif t == 'skycore_mcp_status':
             self._on_skycore_mcp_status_event(ev)
+        elif t == 'owner_voice_lock_status':
+            self._sync_owner_voice_lock_ui(ev)
         elif t == 'log': self.append_log(text)
         elif t == 'error':
             self.append_log(text); self._chat_error(text)
@@ -2791,6 +2830,241 @@ class Nova(QMainWindow):
             state_txt = 'Enabled (local stdio)' if enabled else 'Disabled (default)'
             tools_txt = ', '.join(exposed) if exposed else 'none'
             lbl.setText(f'MCP Status: {state_txt} • Exposed tools ({len(exposed)}): {tools_txt}')
+
+    # -- Settings -> Voice -> Owner Voice Lock helpers
+    def _sync_owner_voice_lock_ui(self, status: dict | None = None):
+        try:
+            from nova.audio.owner_voice_lock import get_owner_voice_lock
+            ovl = get_owner_voice_lock()
+            if status is None:
+                ovl.reload_from_disk()
+                st = ovl.get_status()
+            else:
+                st = dict(status)
+        except Exception:
+            st = {'enabled': False, 'enrolled': False, 'threshold_mode': 'balanced', 'num_samples': 0, 'model_ready': False}
+
+        enrolled = bool(st.get('enrolled', False))
+        enabled = bool(st.get('enabled', False)) and enrolled
+        mode = str(st.get('threshold_mode') or 'balanced').lower()
+        n_samp = int(st.get('num_samples') or 0)
+        model_ok = bool(st.get('model_ready', False))
+
+        self._syncing_ovl_ui = True
+        try:
+            chk = getattr(self, 'ovl_toggle', None)
+            if chk is not None:
+                chk.setChecked(enabled)
+            combo = getattr(self, 'ovl_threshold_combo', None)
+            if combo is not None:
+                idx = combo.findData(mode)
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+            lbl = getattr(self, 'ovl_status_lbl', None)
+            if lbl is not None:
+                if enrolled:
+                    lock_txt = 'ON' if enabled else 'OFF'
+                    lbl.setText(f'Status: Enrolled ({n_samp} samples) • Lock: {lock_txt}')
+                else:
+                    mdl_note = '' if model_ok else ' (model missing)'
+                    lbl.setText(f'Status: Not Enrolled{mdl_note}')
+            re_btn = getattr(self, 'ovl_reenroll_btn', None)
+            if re_btn is not None:
+                re_btn.setEnabled(enrolled)
+            del_btn = getattr(self, 'ovl_delete_btn', None)
+            if del_btn is not None:
+                del_btn.setEnabled(enrolled)
+        finally:
+            self._syncing_ovl_ui = False
+
+    def _on_owner_voice_lock_toggled(self, checked: bool):
+        if getattr(self, '_syncing_ovl_ui', False):
+            return
+        from nova.audio.owner_voice_lock import get_owner_voice_lock
+        ovl = get_owner_voice_lock()
+        ovl.reload_from_disk()
+        if checked and not ovl.is_enrolled:
+            self._sync_owner_voice_lock_ui()
+            ans = QMessageBox.question(
+                self,
+                'Voice Enrollment Required',
+                'No owner voice profile is enrolled yet.\n\nWould you like to enroll your voice now?',
+                QMessageBox.Yes | QMessageBox.No,
+            )
+            if ans == QMessageBox.Yes:
+                self._open_owner_voice_enrollment(reenroll=False)
+            return
+        ok, msg = ovl.set_enabled(bool(checked))
+        self.append_log(f'[Owner Voice Lock] {msg}')
+        if self.backend_running():
+            # ui.py already persisted the profile; ask backend to reload from disk (avoids dual-process concurrent writes)
+            self.send_cmd(cmd='owner_voice_lock_status')
+        self._sync_owner_voice_lock_ui()
+
+    def _on_owner_voice_threshold_changed(self):
+        if getattr(self, '_syncing_ovl_ui', False):
+            return
+        combo = getattr(self, 'ovl_threshold_combo', None)
+        if combo is None:
+            return
+        mode = str(combo.currentData() or 'balanced').strip().lower()
+        from nova.audio.owner_voice_lock import get_owner_voice_lock
+        ovl = get_owner_voice_lock()
+        _ok, msg = ovl.set_threshold_mode(mode)
+        self.append_log(f'[Owner Voice Lock] {msg}')
+        if self.backend_running():
+            self.send_cmd(cmd='owner_voice_lock_status')
+        self._sync_owner_voice_lock_ui()
+
+    def _delete_owner_voice_profile(self):
+        ans = QMessageBox.question(
+            self,
+            'Delete Owner Voice Profile',
+            'Delete your stored owner voice profile and turn Owner Voice Lock OFF?',
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if ans != QMessageBox.Yes:
+            return
+        from nova.audio.owner_voice_lock import get_owner_voice_lock
+        ovl = get_owner_voice_lock()
+        _ok, msg = ovl.delete_profile()
+        self.append_log(f'[Owner Voice Lock] {msg}')
+        if self.backend_running():
+            self.send_cmd(cmd='owner_voice_lock_status')
+        self._sync_owner_voice_lock_ui()
+
+    def _open_owner_voice_enrollment(self, reenroll: bool = False):
+        """Guided 4-phrase local voice enrollment dialog (pauses wake-word/backend mic while recording)."""
+        from nova.audio.owner_voice_lock import ENROLLMENT_PHRASES, DEFAULT_SAMPLE_RATE, get_owner_voice_lock
+        ovl = get_owner_voice_lock()
+        if not ovl.is_model_ready():
+            QMessageBox.warning(
+                self,
+                'Speaker Model Unavailable',
+                'The local ECAPA-TDNN ONNX speaker model was not found in assets/models/.',
+            )
+            return
+
+        was_wake_active = bool(self.wake_enabled and getattr(self, 'wake_listener', None) is not None)
+        was_mic_on = bool(getattr(self, 'mic_on', False))
+        self._enrolling_owner_voice = True
+        if was_wake_active and self.wake_listener:
+            self.wake_listener.pause()
+        if was_mic_on and self.backend_running():
+            self.send_cmd(cmd='mic_stop')
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Re-enroll Owner Voice' if reenroll else 'Enroll Owner Voice')
+        dlg.setMinimumWidth(460)
+        lay = QVBoxLayout(dlg); lay.setSpacing(12)
+        intro = QLabel(
+            'Read each phrase clearly in your normal speaking voice (about 2.5 seconds per phrase).\n'
+            'Your voiceprint is computed locally on CPU and stored encrypted on this PC.'
+        )
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+
+        step_lbl = QLabel(f'Phrase 1 of {len(ENROLLMENT_PHRASES)}:')
+        step_lbl.setStyleSheet('font-weight:700;')
+        lay.addWidget(step_lbl)
+
+        phrase_lbl = QLabel(f'"{ENROLLMENT_PHRASES[0]}"')
+        phrase_lbl.setWordWrap(True)
+        phrase_lbl.setStyleSheet('font-size:12pt;padding:10px;border:1px solid rgba(140,170,210,90);border-radius:8px;')
+        lay.addWidget(phrase_lbl)
+
+        status_lbl = QLabel('Click Record Phrase when ready.')
+        status_lbl.setObjectName('muted')
+        lay.addWidget(status_lbl)
+
+        btn_row = QHBoxLayout()
+        rec_btn = QPushButton('🎙  Record Phrase (2.8s)')
+        cancel_btn = QPushButton('Cancel')
+        btn_row.addWidget(rec_btn)
+        btn_row.addWidget(cancel_btn)
+        lay.addLayout(btn_row)
+
+        samples: list[bytes] = []
+        state_box = {'idx': 0, 'recording': False, 'closed': False}
+
+        def _do_record():
+            if state_box['recording'] or state_box['closed']:
+                return
+            state_box['recording'] = True
+            rec_btn.setEnabled(False)
+            idx = state_box['idx']
+            status_lbl.setText('Recording... please read the phrase aloud now.')
+
+            def _worker():
+                try:
+                    import sounddevice as sd
+                    if idx == 0 and was_mic_on:
+                        time.sleep(0.22)
+                    n_frames = int(DEFAULT_SAMPLE_RATE * 2.8)
+                    audio = sd.rec(n_frames, samplerate=DEFAULT_SAMPLE_RATE, channels=1, dtype='int16')
+                    sd.wait()
+                    pcm_bytes = bytes(audio.tobytes())
+                    if state_box['closed']:
+                        return
+                    samples.append(pcm_bytes)
+                    nxt = idx + 1
+                    if nxt < len(ENROLLMENT_PHRASES):
+                        def _on_next():
+                            if state_box['closed']:
+                                return
+                            state_box['idx'] = nxt
+                            step_lbl.setText(f'Phrase {nxt + 1} of {len(ENROLLMENT_PHRASES)}:')
+                            phrase_lbl.setText(f'"{ENROLLMENT_PHRASES[nxt]}"')
+                            status_lbl.setText(f'Phrase {idx + 1} captured! Click Record Phrase for the next one.')
+                            rec_btn.setEnabled(True)
+                            state_box['recording'] = False
+                        QTimer.singleShot(0, _on_next)
+                    else:
+                        QTimer.singleShot(0, lambda: (not state_box['closed']) and status_lbl.setText('Generating local speaker embedding...'))
+                        res = ovl.enroll_samples(list(samples), sample_rate=DEFAULT_SAMPLE_RATE)
+                        def _on_done():
+                            state_box['recording'] = False
+                            if state_box['closed']:
+                                return
+                            if res.ok:
+                                QMessageBox.information(dlg, 'Enrollment Complete', res.message)
+                                dlg.accept()
+                            else:
+                                samples.clear()
+                                state_box['idx'] = 0
+                                step_lbl.setText(f'Phrase 1 of {len(ENROLLMENT_PHRASES)}:')
+                                phrase_lbl.setText(f'"{ENROLLMENT_PHRASES[0]}"')
+                                status_lbl.setText(f'Enrollment retry needed: {res.message}')
+                                rec_btn.setEnabled(True)
+                        QTimer.singleShot(0, _on_done)
+                except Exception as exc:
+                    err_msg = str(exc)
+                    def _on_err():
+                        state_box['recording'] = False
+                        if state_box['closed']:
+                            return
+                        status_lbl.setText(f'Recording failed: {err_msg}')
+                        rec_btn.setEnabled(True)
+                    QTimer.singleShot(0, _on_err)
+
+            threading.Thread(target=_worker, daemon=True, name='nova-ovl-enroll').start()
+
+        rec_btn.clicked.connect(_do_record)
+        cancel_btn.clicked.connect(dlg.reject)
+        try:
+            accepted = dlg.exec() == QDialog.Accepted
+        finally:
+            state_box['closed'] = True
+            self._enrolling_owner_voice = False
+            if was_mic_on and self.backend_running():
+                self.send_cmd(cmd='mic_start')
+            elif was_wake_active and self.wake_listener and not getattr(self, 'text_mode_active', False):
+                self.wake_listener.resume()
+
+        if accepted:
+            if self.backend_running():
+                self.send_cmd(cmd='owner_voice_lock_status')
+            self._sync_owner_voice_lock_ui()
 
     def toggle_skycore_ultra_mode(self):
         """One-click toggle between Basic Nova and SkyCore Ultra Mode."""

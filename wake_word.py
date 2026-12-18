@@ -200,12 +200,16 @@ class WakeWordListener:
 
             # Issue #5: Use deque(maxlen=16) so newest speech frames are preserved under CPU spikes
             q = deque(maxlen=16)
+            # Rolling ~2.5s PCM ring buffer for optional Owner Voice Lock verification (0ms overhead when OFF)
+            pcm_ring = deque(maxlen=20)
             q_lock = threading.Lock()
 
             def audio_cb(indata, frames, time_info, status):
                 if not self._paused_event.is_set() and not self._stop_event.is_set():
+                    raw_chunk = bytes(indata)
                     with q_lock:
-                        q.append(bytes(indata))
+                        q.append(raw_chunk)
+                        pcm_ring.append(raw_chunk)
 
             wake_hit = False
             pending_wake_since = 0.0
@@ -285,10 +289,32 @@ class WakeWordListener:
             finally:
                 self._stream_active.clear()
                 with q_lock:
+                    recent_pcm = b"".join(pcm_ring) if wake_hit else b""
                     q.clear()
+                    pcm_ring.clear()
 
             if wake_hit and not self._stop_event.is_set():
-                self._trigger_wake()
+                # Owner Voice Lock gate (fail-closed): verify speaker locally before waking Nova or activating SkyCore
+                allow_wake = False
+                try:
+                    from nova.audio.owner_voice_lock import get_owner_voice_lock
+                    ovl = get_owner_voice_lock()
+                    ovl.reload_from_disk(only_if_changed=True)
+                    if not ovl.enabled:
+                        allow_wake = True
+                    else:
+                        vres = ovl.verify_pcm16(recent_pcm)
+                        if vres.accepted:
+                            allow_wake = True
+                        else:
+                            with self._state_lock:
+                                self.last_command = ""
+                except Exception:
+                    allow_wake = False
+                    with self._state_lock:
+                        self.last_command = ""
+                if allow_wake:
+                    self._trigger_wake()
 
         self._set_ducker_listening(False)
         self._notify_status("stopped")

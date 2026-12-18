@@ -302,6 +302,7 @@ class _PersistentUIAWorker:
     def _spawn(self) -> _queue.Queue:
         _ensure_mta_anchor()
         q: _queue.Queue = _queue.Queue()
+        ready = threading.Event()
 
         def _loop() -> None:
             if sys.platform == "win32":
@@ -310,6 +311,7 @@ class _PersistentUIAWorker:
                     comtypes.CoInitializeEx(0)
                 except Exception:
                     pass
+            ready.set()
             while True:
                 item = q.get()
                 if item is None:
@@ -325,6 +327,8 @@ class _PersistentUIAWorker:
 
         t = threading.Thread(target=_loop, name="nova-skycore-uia-mta", daemon=True)
         t.start()
+        # Wait for one-time worker COM/MTA initialization before starting the caller's UIA call timeout.
+        ready.wait(timeout=2.0)
         self._q = q
         self._thread = t
         return q
